@@ -21,6 +21,7 @@ local Config = {
 local mythicalOnly = true
 local autoReportEnabled = true
 local isLoading = false
+local tpBusy = false
 local lastReportedSignature = ""
 local lastReportTime = 0
 
@@ -409,19 +410,22 @@ autoRepBtn.MouseButton1Click:Connect(function()
 end)
 
 local tpStatus = Instance.new("TextLabel")
-tpStatus.Size = UDim2.new(1, -8, 0, 28)
+tpStatus.Size = UDim2.new(1, -8, 0, 32)
 tpStatus.BackgroundTransparency = 1
 tpStatus.TextColor3 = Color3.fromRGB(205, 215, 230)
 tpStatus.TextXAlignment = Enum.TextXAlignment.Left
+tpStatus.TextWrapped = true
 tpStatus.Text = "اختر بحراً للانتقال:"
 tpStatus.Parent = teleportsPage
 
 local function addSeaBtn(label, placeId)
 	local btn = Instance.new("TextButton")
 	btn.Size = UDim2.new(1, -8, 0, 40)
-	btn.Text = label
+	btn.Text = string.format("%s (%d)", label, placeId)
 	btn.Parent = teleportsPage
 	btn.MouseButton1Click:Connect(function()
+		if tpBusy then return end
+		tpBusy = true
 		tpStatus.Text = "جاري الانتقال إلى " .. label .. "..."
 		local ok, err = pcall(function()
 			TeleportService:Teleport(placeId, player)
@@ -429,6 +433,9 @@ local function addSeaBtn(label, placeId)
 		if not ok then
 			tpStatus.Text = "فشل الانتقال: " .. tostring(err)
 		end
+		task.delay(4, function()
+			tpBusy = false
+		end)
 	end)
 end
 
