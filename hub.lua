@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local TeleportService = game:GetService("TeleportService")
 local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
 
 local player = Players.LocalPlayer
 
@@ -14,6 +15,13 @@ local Config = {
 	ReportCooldownPerJob = 120,
 	CollectInterval = 2.5,
 	PendingFile = "bloxhub_pending_join.json",
+	WaterPlatform = {
+		WaterY = -1.5,
+		Size = Vector3.new(28, 1, 28),
+		OffsetY = -2.8,
+		MinY = -30,
+		MaxY = 12,
+	},
 }
 
 local PlaceLabels = {
@@ -111,8 +119,42 @@ local autoReportEnabled = true
 local espEnabled = true
 local autoCollectEnabled = false
 local isLoading = false
+local isCollecting = false
 local lastReportedTimeByJob = {}
 local espObjects = {}
+
+-- منصة المشي فوق الماء (تلقائية دائمة بدون أزرار أو خيارات)
+local waterPart = Instance.new("Part")
+waterPart.Name = "BloxHubWaterWalk"
+waterPart.Size = Config.WaterPlatform.Size
+waterPart.Anchored = true
+waterPart.CanCollide = false
+waterPart.Transparency = 1
+waterPart.Material = Enum.Material.SmoothPlastic
+waterPart.Parent = workspace
+
+RunService.Heartbeat:Connect(function()
+	if isCollecting then
+		waterPart.CanCollide = false
+		return
+	end
+
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then
+		waterPart.CanCollide = false
+		return
+	end
+
+	local pos = hrp.Position
+	if pos.Y <= Config.WaterPlatform.MaxY and pos.Y >= Config.WaterPlatform.MinY then
+		waterPart.CanCollide = true
+		local targetY = math.min(Config.WaterPlatform.WaterY, pos.Y + Config.WaterPlatform.OffsetY)
+		waterPart.Position = Vector3.new(pos.X, targetY, pos.Z)
+	else
+		waterPart.CanCollide = false
+	end
+end)
 
 local function savePendingJoin(placeId, jobId)
 	if type(writefile) ~= "function" then return end
@@ -182,7 +224,7 @@ titleLabel.Position = UDim2.fromOffset(10, 0)
 titleLabel.BackgroundTransparency = 1
 titleLabel.TextColor3 = Color3.fromRGB(235, 240, 248)
 titleLabel.TextXAlignment = Enum.TextXAlignment.Left
-titleLabel.Text = "Blox Hub — Cross-Sea Join"
+titleLabel.Text = "Blox Hub — Auto Water Walk"
 titleLabel.Parent = topBar
 
 local closeBtn = Instance.new("TextButton")
@@ -449,7 +491,7 @@ local function updateEsp()
 end
 
 local function collectNearestFruitOnce()
-	if not autoCollectEnabled then return end
+	if not autoCollectEnabled or isCollecting then return end
 	local char = player.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	if not hrp then return end
@@ -465,6 +507,7 @@ local function collectNearestFruitOnce()
 	local targetPos = target.part.Position + Vector3.new(0, 2, 0)
 	local dist = (targetPos - hrp.Position).Magnitude
 
+	isCollecting = true
 	if dist > 8 then
 		local steps = math.clamp(math.ceil(dist / 35), 1, 8)
 		for i = 1, steps do
@@ -476,6 +519,7 @@ local function collectNearestFruitOnce()
 	else
 		hrp.CFrame = CFrame.new(targetPos)
 	end
+	isCollecting = false
 
 	statusLabel.Text = "Collected: " .. target.name
 end
@@ -549,7 +593,6 @@ local function joinReportServer(placeId, jobId, statusLbl)
 		return
 	end
 
-	-- عالم مختلف: احفظ البلاغ وانتقل أولاً إلى عالم البلاغ
 	savePendingJoin(placeId, jobId)
 	statusLbl.Text = "Hopping to Sea..."
 	local ok, err = pcall(function()
@@ -582,7 +625,7 @@ local function renderServers(servers)
 		emptyLbl.BackgroundTransparency = 1
 		emptyLbl.TextColor3 = Color3.fromRGB(200, 210, 225)
 		emptyLbl.TextWrapped = true
-		emptyLbl.Text = "لا توجد سيرفرات مسجلة حالياً. ESP وAuto Report شغالان."
+		emptyLbl.Text = "لا توجد سيرفرات مسجلة حالياً. Water Walk + ESP + Auto Report شغالان."
 		emptyLbl.Parent = emptyRow
 		finderPage.CanvasSize = UDim2.fromOffset(0, 140)
 		return
@@ -658,45 +701,3 @@ local function reloadFinder()
 		renderServers({})
 		statusLabel.Text = "Offline"
 		isLoading = false
-		return
-	end
-
-	local ok, decoded = pcall(function()
-		return HttpService:JSONDecode(raw)
-	end)
-	if ok and type(decoded) == "table" then
-		renderServers(decoded)
-		statusLabel.Text = string.format("Servers: %d", #decoded)
-	else
-		renderServers({})
-		statusLabel.Text = "Bad JSON"
-	end
-	isLoading = false
-end
-
-refreshBtn.MouseButton1Click:Connect(function()
-	reportCurrentServer(true)
-	reloadFinder()
-	updateEsp()
-end)
-
-toggleBtn.MouseButton1Click:Connect(function()
-	mythicalOnly = not mythicalOnly
-	toggleBtn.Text = mythicalOnly and "Mythical: ON" or "Mythical: ALL"
-	reloadFinder()
-end)
-
-autoRepBtn.MouseButton1Click:Connect(function()
-	autoReportEnabled = not autoReportEnabled
-	autoRepBtn.Text = autoReportEnabled and "Auto Rep: ON" or "Auto Rep: OFF"
-	autoRepBtn.BackgroundColor3 = autoReportEnabled and Color3.fromRGB(38, 120, 72) or Color3.fromRGB(110, 50, 50)
-end)
-
-espBtn.MouseButton1Click:Connect(function()
-	espEnabled = not espEnabled
-	espBtn.Text = espEnabled and "ESP: ON" or "ESP: OFF"
-	espBtn.BackgroundColor3 = espEnabled and Color3.fromRGB(45, 95, 165) or Color3.fromRGB(80, 85, 95)
-	updateEsp()
-end)
-
-collectBtn.MouseButton1Click:Conne
