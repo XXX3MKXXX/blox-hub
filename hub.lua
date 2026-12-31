@@ -10,20 +10,95 @@ local Config = {
 	ReportUrl = "https://blox-hub.onrender.com/api/reports",
 	ApiKey = "6c930663a6b27bdc3af7d89ae4797586",
 	RefreshInterval = 20,
-	AutoReportInterval = 35,
-	PlaceIds = {
-		Sea1 = 2753915549,
-		Sea2 = 4442272183,
-		Sea3 = 7449423635,
-	},
+	AutoReportInterval = 30,
+	ReportCooldownPerJob = 120,
 }
+
+local FruitCatalog = {
+	-- Mythical (14 + Dragon variants)
+	["Dragon"] = "Mythical",
+	["Dragon (East)"] = "Mythical",
+	["Dragon (West)"] = "Mythical",
+	["Dragon (North)"] = "Mythical",
+	["Control"] = "Mythical",
+	["Kitsune"] = "Mythical",
+	["Magnet"] = "Mythical",
+	["Tiger"] = "Mythical",
+	["Yeti"] = "Mythical",
+	["Spirit"] = "Mythical",
+	["Gas"] = "Mythical",
+	["Venom"] = "Mythical",
+	["Shadow"] = "Mythical",
+	["Dough"] = "Mythical",
+	["T-Rex"] = "Mythical",
+	["Mammoth"] = "Mythical",
+	["Gravity"] = "Mythical",
+
+	-- Legendary (11)
+	["Blizzard"] = "Legendary",
+	["Pain"] = "Legendary",
+	["Lightning"] = "Legendary",
+	["Portal"] = "Legendary",
+	["Phoenix"] = "Legendary",
+	["Sound"] = "Legendary",
+	["Spider"] = "Legendary",
+	["Creation"] = "Legendary",
+	["Love"] = "Legendary",
+	["Buddha"] = "Legendary",
+	["Quake"] = "Legendary",
+
+	-- Rare (4)
+	["Magma"] = "Rare",
+	["Ghost"] = "Rare",
+	["Rubber"] = "Rare",
+	["Light"] = "Rare",
+
+	-- Uncommon (6)
+	["Diamond"] = "Uncommon",
+	["Eagle"] = "Uncommon",
+	["Dark"] = "Uncommon",
+	["Sand"] = "Uncommon",
+	["Ice"] = "Uncommon",
+	["Flame"] = "Uncommon",
+
+	-- Common (7)
+	["Spike"] = "Common",
+	["Smoke"] = "Common",
+	["Bomb"] = "Common",
+	["Spring"] = "Common",
+	["Blade"] = "Common",
+	["Spin"] = "Common",
+	["Rocket"] = "Common",
+}
+
+local function normalizeFruitName(rawName)
+	local clean = tostring(rawName or "")
+	clean = clean:gsub("%s*[Ff]ruit%s*$", "")
+	clean = clean:gsub("^%s+", ""):gsub("%s+$", "")
+
+	local lower = string.lower(clean)
+	if string.find(lower, "dragon", 1, true) then
+		if string.find(lower, "east", 1, true) then return "Dragon (East)" end
+		if string.find(lower, "west", 1, true) then return "Dragon (West)" end
+		if string.find(lower, "north", 1, true) then return "Dragon (North)" end
+		return "Dragon"
+	end
+
+	if FruitCatalog[clean] then
+		return clean
+	end
+	for name in pairs(FruitCatalog) do
+		if string.lower(name) == lower then
+			return name
+		end
+	end
+	return clean
+end
 
 local mythicalOnly = true
 local autoReportEnabled = true
 local isLoading = false
-local tpBusy = false
-local lastReportedSignature = ""
-local lastReportTime = 0
+local lastReportedTimeByJob = {}
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "BloxHubUI"
@@ -105,60 +180,25 @@ do
 	end)
 end
 
-local tabsBar = Instance.new("Frame")
-tabsBar.Size = UDim2.new(1, -16, 0, 34)
-tabsBar.Position = UDim2.fromOffset(8, 40)
-tabsBar.BackgroundTransparency = 1
-tabsBar.Parent = main
-
 local content = Instance.new("Frame")
-content.Size = UDim2.new(1, -16, 1, -86)
-content.Position = UDim2.fromOffset(8, 78)
+content.Size = UDim2.new(1, -16, 1, -48)
+content.Position = UDim2.fromOffset(8, 42)
 content.BackgroundColor3 = Color3.fromRGB(30, 34, 43)
 content.BorderSizePixel = 0
 content.Parent = main
 
-local Pages = {}
-local function createPage(name)
-	local page = Instance.new("ScrollingFrame")
-	page.Name = name
-	page.Size = UDim2.new(1, -12, 1, -12)
-	page.Position = UDim2.fromOffset(6, 6)
-	page.CanvasSize = UDim2.new(0, 0, 0, 0)
-	page.ScrollBarThickness = 5
-	page.BackgroundTransparency = 1
-	page.Visible = false
-	page.Parent = content
+local finderPage = Instance.new("ScrollingFrame")
+finderPage.Name = "Finder"
+finderPage.Size = UDim2.new(1, -12, 1, -12)
+finderPage.Position = UDim2.fromOffset(6, 6)
+finderPage.CanvasSize = UDim2.new(0, 0, 0, 0)
+finderPage.ScrollBarThickness = 5
+finderPage.BackgroundTransparency = 1
+finderPage.Parent = content
 
-	local layout = Instance.new("UIListLayout")
-	layout.Padding = UDim.new(0, 6)
-	layout.Parent = page
-	return page, layout
-end
-
-local finderPage, finderLayout = createPage("Finder")
-local teleportsPage, teleportsLayout = createPage("Teleports")
-Pages.Finder = finderPage
-Pages.Teleports = teleportsPage
-
-local function switchTab(name)
-	for k, page in pairs(Pages) do
-		page.Visible = (k == name)
-	end
-end
-
-local function makeTabBtn(text, idx)
-	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(0.5, -6, 1, 0)
-	btn.Position = UDim2.new((idx - 1) * 0.5, 3, 0, 0)
-	btn.Text = text
-	btn.Parent = tabsBar
-	btn.MouseButton1Click:Connect(function()
-		switchTab(text)
-	end)
-end
-makeTabBtn("Finder", 1)
-makeTabBtn("Teleports", 2)
+local finderLayout = Instance.new("UIListLayout")
+finderLayout.Padding = UDim.new(0, 6)
+finderLayout.Parent = finderPage
 
 local controls = Instance.new("Frame")
 controls.Size = UDim2.new(1, -8, 0, 34)
@@ -224,9 +264,12 @@ local function httpPostSafe(url, headers, body)
 				Body = body,
 			})
 		end)
-		if ok then return resp end
+		if ok and resp then
+			local code = resp.StatusCode or resp.status_code or 200
+			return code >= 200 and code < 300, code
+		end
 	end
-	return nil
+	return false, 0
 end
 
 local function isInsideCharacterOrBackpack(obj)
@@ -251,8 +294,7 @@ local function scanCurrentServerFruits()
 		if obj:IsA("Tool") and not isInsideCharacterOrBackpack(obj) then
 			local lower = string.lower(obj.Name)
 			if string.find(lower, "fruit", 1, true) then
-				local clean = obj.Name:gsub("%s*[Ff]ruit%s*$", "")
-				clean = clean:gsub("^%s+", ""):gsub("%s+$", "")
+				local clean = normalizeFruitName(obj.Name)
 				if clean ~= "" and not seen[clean] then
 					seen[clean] = true
 					table.insert(found, clean)
@@ -266,32 +308,36 @@ end
 
 local function reportCurrentServer(force)
 	if not autoReportEnabled and not force then return end
+	local jobId = tostring(game.JobId or "")
+	if jobId == "" then return end
+
 	local fruits = scanCurrentServerFruits()
 	if #fruits == 0 then
 		return
 	end
 
-	local signature = tostring(game.JobId) .. "|" .. table.concat(fruits, ",")
 	local now = os.time()
-	if not force and signature == lastReportedSignature and (now - lastReportTime) < 300 then
+	local prevTime = lastReportedTimeByJob[jobId] or 0
+	if not force and (now - prevTime) < Config.ReportCooldownPerJob then
 		return
 	end
 
 	local payload = HttpService:JSONEncode({
-		placeId = game.PlaceId,
-		jobId = tostring(game.JobId),
+		placeId = tonumber(game.PlaceId),
+		jobId = jobId,
 		fruits = fruits,
 	})
 
-	local resp = httpPostSafe(Config.ReportUrl, {
+	local ok, code = httpPostSafe(Config.ReportUrl, {
 		["Content-Type"] = "application/json",
 		["X-Api-Key"] = Config.ApiKey,
 	}, payload)
 
-	if resp then
-		lastReportedSignature = signature
-		lastReportTime = now
-		statusLabel.Text = "Reported: " .. tostring(#fruits)
+	if ok then
+		lastReportedTimeByJob[jobId] = now
+		statusLabel.Text = "Sent (" .. tostring(code) .. "): " .. tostring(#fruits)
+	else
+		statusLabel.Text = "Rep Err: " .. tostring(code)
 	end
 end
 
@@ -348,13 +394,19 @@ local function renderServers(servers)
 		local joining = false
 		joinBtn.MouseButton1Click:Connect(function()
 			if joining then return end
+			local placeId = tonumber(srv.placeId)
+			local jobId = tostring(srv.jobId or "")
+			if not placeId or jobId == "" then
+				statusLabel.Text = "Bad server data"
+				return
+			end
 			joining = true
 			joinBtn.Text = "..."
-			local ok = pcall(function()
-				TeleportService:TeleportToPlaceInstance(srv.placeId, srv.jobId, player)
+			local ok, err = pcall(function()
+				TeleportService:TeleportToPlaceInstance(placeId, jobId, player)
 			end)
 			if not ok then
-				statusLabel.Text = "TP failed"
+				statusLabel.Text = "TP Err: " .. tostring(err)
 			end
 			task.delay(3, function()
 				joining = false
@@ -409,42 +461,6 @@ autoRepBtn.MouseButton1Click:Connect(function()
 	autoRepBtn.BackgroundColor3 = autoReportEnabled and Color3.fromRGB(38, 120, 72) or Color3.fromRGB(110, 50, 50)
 end)
 
-local tpStatus = Instance.new("TextLabel")
-tpStatus.Size = UDim2.new(1, -8, 0, 32)
-tpStatus.BackgroundTransparency = 1
-tpStatus.TextColor3 = Color3.fromRGB(205, 215, 230)
-tpStatus.TextXAlignment = Enum.TextXAlignment.Left
-tpStatus.TextWrapped = true
-tpStatus.Text = "اختر بحراً للانتقال:"
-tpStatus.Parent = teleportsPage
-
-local function addSeaBtn(label, placeId)
-	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(1, -8, 0, 40)
-	btn.Text = string.format("%s (%d)", label, placeId)
-	btn.Parent = teleportsPage
-	btn.MouseButton1Click:Connect(function()
-		if tpBusy then return end
-		tpBusy = true
-		tpStatus.Text = "جاري الانتقال إلى " .. label .. "..."
-		local ok, err = pcall(function()
-			TeleportService:Teleport(placeId, player)
-		end)
-		if not ok then
-			tpStatus.Text = "فشل الانتقال: " .. tostring(err)
-		end
-		task.delay(4, function()
-			tpBusy = false
-		end)
-	end)
-end
-
-addSeaBtn("Sea 1", Config.PlaceIds.Sea1)
-addSeaBtn("Sea 2", Config.PlaceIds.Sea2)
-addSeaBtn("Sea 3", Config.PlaceIds.Sea3)
-teleportsPage.CanvasSize = UDim2.fromOffset(0, teleportsLayout.AbsoluteContentSize.Y + 20)
-
-switchTab("Finder")
 reloadFinder()
 
 task.spawn(function()
