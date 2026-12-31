@@ -1,11 +1,13 @@
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local TeleportService = game:GetService("TeleportService")
+local UserInputService = game:GetService("UserInputService")
 
 local player = Players.LocalPlayer
 
 local Config = {
 	ApiBase = "https://blox-hub.onrender.com/api/fruits",
+	ReportUrl = "https://blox-hub.onrender.com/api/reports",
 	RefreshInterval = 20,
 	PlaceIds = {
 		Sea1 = 2753915549,
@@ -22,23 +24,94 @@ gui.Name = "BloxHubUI"
 gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
+-- زر صغير لإعادة فتح الواجهة بعد إغلاقها
+local toggleOpenBtn = Instance.new("TextButton")
+toggleOpenBtn.Name = "OpenHubBtn"
+toggleOpenBtn.Size = UDim2.fromOffset(92, 32)
+toggleOpenBtn.Position = UDim2.new(0, 12, 0.5, -16)
+toggleOpenBtn.BackgroundColor3 = Color3.fromRGB(30, 34, 43)
+toggleOpenBtn.TextColor3 = Color3.fromRGB(240, 244, 248)
+toggleOpenBtn.Text = "Hub"
+toggleOpenBtn.Visible = false
+toggleOpenBtn.Parent = gui
+
 local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(540, 350)
+main.Size = UDim2.fromOffset(540, 360)
 main.Position = UDim2.fromScale(0.5, 0.5)
 main.AnchorPoint = Vector2.new(0.5, 0.5)
 main.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
+main.BorderSizePixel = 0
 main.Parent = gui
 
+-- شريط علوي قابل للسحب + زر إغلاق X
+local topBar = Instance.new("Frame")
+topBar.Size = UDim2.new(1, 0, 0, 34)
+topBar.BackgroundColor3 = Color3.fromRGB(15, 17, 22)
+topBar.BorderSizePixel = 0
+topBar.Parent = main
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -90, 1, 0)
+titleLabel.Position = UDim2.fromOffset(10, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.TextColor3 = Color3.fromRGB(235, 240, 248)
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Text = "Blox Hub"
+titleLabel.Parent = topBar
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.fromOffset(36, 26)
+closeBtn.Position = UDim2.new(1, -42, 0, 4)
+closeBtn.BackgroundColor3 = Color3.fromRGB(170, 45, 55)
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.Text = "X"
+closeBtn.Parent = topBar
+
+closeBtn.MouseButton1Click:Connect(function()
+	main.Visible = false
+	toggleOpenBtn.Visible = true
+end)
+
+toggleOpenBtn.MouseButton1Click:Connect(function()
+	main.Visible = true
+	toggleOpenBtn.Visible = false
+end)
+
+-- سحب النافذة باللمس أو الماوس
+do
+	local dragging = false
+	local dragStart, startPos
+	topBar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = main.Position
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - dragStart
+			main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+end
+
 local tabsBar = Instance.new("Frame")
-tabsBar.Size = UDim2.new(1, -16, 0, 36)
-tabsBar.Position = UDim2.fromOffset(8, 8)
+tabsBar.Size = UDim2.new(1, -16, 0, 34)
+tabsBar.Position = UDim2.fromOffset(8, 40)
 tabsBar.BackgroundTransparency = 1
 tabsBar.Parent = main
 
 local content = Instance.new("Frame")
-content.Size = UDim2.new(1, -16, 1, -60)
-content.Position = UDim2.fromOffset(8, 52)
+content.Size = UDim2.new(1, -16, 1, -86)
+content.Position = UDim2.fromOffset(8, 78)
 content.BackgroundColor3 = Color3.fromRGB(30, 34, 43)
+content.BorderSizePixel = 0
 content.Parent = main
 
 local Pages = {}
@@ -89,19 +162,19 @@ controls.BackgroundTransparency = 1
 controls.Parent = finderPage
 
 local refreshBtn = Instance.new("TextButton")
-refreshBtn.Size = UDim2.fromOffset(110, 30)
+refreshBtn.Size = UDim2.fromOffset(100, 30)
 refreshBtn.Text = "Refresh"
 refreshBtn.Parent = controls
 
 local toggleBtn = Instance.new("TextButton")
-toggleBtn.Size = UDim2.fromOffset(150, 30)
-toggleBtn.Position = UDim2.fromOffset(120, 0)
+toggleBtn.Size = UDim2.fromOffset(130, 30)
+toggleBtn.Position = UDim2.fromOffset(108, 0)
 toggleBtn.Text = "Mythical: ON"
 toggleBtn.Parent = controls
 
 local statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -280, 1, 0)
-statusLabel.Position = UDim2.fromOffset(278, 0)
+statusLabel.Size = UDim2.new(1, -248, 1, 0)
+statusLabel.Position = UDim2.fromOffset(244, 0)
 statusLabel.BackgroundTransparency = 1
 statusLabel.TextColor3 = Color3.fromRGB(190, 200, 215)
 statusLabel.TextXAlignment = Enum.TextXAlignment.Right
@@ -137,6 +210,24 @@ end
 
 local function renderServers(servers)
 	clearRows()
+	if #servers == 0 then
+		local emptyRow = Instance.new("Frame")
+		emptyRow.Size = UDim2.new(1, -8, 0, 56)
+		emptyRow.BackgroundColor3 = Color3.fromRGB(36, 40, 50)
+		emptyRow.Parent = finderPage
+
+		local emptyLbl = Instance.new("TextLabel")
+		emptyLbl.Size = UDim2.new(1, -16, 1, 0)
+		emptyLbl.Position = UDim2.fromOffset(8, 0)
+		emptyLbl.BackgroundTransparency = 1
+		emptyLbl.TextColor3 = Color3.fromRGB(200, 210, 225)
+		emptyLbl.TextWrapped = true
+		emptyLbl.Text = "لا توجد سيرفرات مسجلة حالياً. أرسل بلاغاً إلى /api/reports لاختبار القائمة."
+		emptyLbl.Parent = emptyRow
+		finderPage.CanvasSize = UDim2.fromOffset(0, 110)
+		return
+	end
+
 	for _, srv in ipairs(servers) do
 		local row = Instance.new("Frame")
 		row.Size = UDim2.new(1, -8, 0, 44)
@@ -164,9 +255,12 @@ local function renderServers(servers)
 			if joining then return end
 			joining = true
 			joinBtn.Text = "..."
-			pcall(function()
+			local ok, err = pcall(function()
 				TeleportService:TeleportToPlaceInstance(srv.placeId, srv.jobId, player)
 			end)
+			if not ok then
+				statusLabel.Text = "TP failed"
+			end
 			task.delay(3, function()
 				joining = false
 				joinBtn.Text = "Join"
@@ -185,7 +279,7 @@ local function reloadFinder()
 	local raw = httpGetSafe(url)
 	if not raw then
 		renderServers({})
-		statusLabel.Text = "Offline / Check URL"
+		statusLabel.Text = "Offline"
 		isLoading = false
 		return
 	end
@@ -198,7 +292,7 @@ local function reloadFinder()
 		statusLabel.Text = string.format("Servers: %d", #decoded)
 	else
 		renderServers({})
-		statusLabel.Text = "Invalid JSON"
+		statusLabel.Text = "Bad JSON"
 	end
 	isLoading = false
 end
@@ -210,22 +304,34 @@ toggleBtn.MouseButton1Click:Connect(function()
 	reloadFinder()
 end)
 
+local tpStatus = Instance.new("TextLabel")
+tpStatus.Size = UDim2.new(1, -8, 0, 28)
+tpStatus.BackgroundTransparency = 1
+tpStatus.TextColor3 = Color3.fromRGB(205, 215, 230)
+tpStatus.TextXAlignment = Enum.TextXAlignment.Left
+tpStatus.Text = "اختر بحراً للانتقال:"
+tpStatus.Parent = teleportsPage
+
 local function addSeaBtn(label, placeId)
 	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(1, -8, 0, 38)
+	btn.Size = UDim2.new(1, -8, 0, 40)
 	btn.Text = label
 	btn.Parent = teleportsPage
 	btn.MouseButton1Click:Connect(function()
-		pcall(function()
+		tpStatus.Text = "جاري الانتقال إلى " .. label .. "..."
+		local ok, err = pcall(function()
 			TeleportService:Teleport(placeId, player)
 		end)
+		if not ok then
+			tpStatus.Text = "فشل الانتقال: " .. tostring(err)
+		end
 	end)
 end
 
-addSeaBtn("Go to Sea 1", Config.PlaceIds.Sea1)
-addSeaBtn("Go to Sea 2", Config.PlaceIds.Sea2)
-addSeaBtn("Go to Sea 3", Config.PlaceIds.Sea3)
-teleportsPage.CanvasSize = UDim2.fromOffset(0, teleportsLayout.AbsoluteContentSize.Y + 12)
+addSeaBtn("Sea 1", Config.PlaceIds.Sea1)
+addSeaBtn("Sea 2", Config.PlaceIds.Sea2)
+addSeaBtn("Sea 3", Config.PlaceIds.Sea3)
+teleportsPage.CanvasSize = UDim2.fromOffset(0, teleportsLayout.AbsoluteContentSize.Y + 20)
 
 switchTab("Finder")
 reloadFinder()
