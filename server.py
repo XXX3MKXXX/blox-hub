@@ -1,169 +1,209 @@
 import json
 import os
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-TTL_SECONDS = 18 * 60
-API_KEY = os.getenv("REPORT_API_KEY", "change-this-secret-key")
-HOST = "0.0.0.0"
-PORT = int(os.getenv("PORT", "8000"))
+DEFAULT_API_KEY = "6c930663a6b27bdc3af7d89ae4797586"
+REPORT_API_KEY = os.environ.get("REPORT_API_KEY", DEFAULT_API_KEY).strip() or DEFAULT_API_KEY
+MAX_AGE_SECONDS = 18 * 60
+MYTHICAL_THRESHOLD = 75
 
 RARITY_RANK = {
-    # Mythical
+    "rocket": 10,
+    "spin": 15,
+    "blade": 20,
+    "spring": 25,
+    "bomb": 30,
+    "smoke": 35,
+    "spike": 40,
+    "flame": 45,
+    "falcon": 50,
+    "ice": 52,
+    "sand": 54,
+    "dark": 56,
+    "diamond": 58,
+    "light": 60,
+    "rubber": 62,
+    "barrier": 64,
+    "ghost": 66,
+    "magma": 68,
+    "quake": 70,
+    "buddha": 72,
+    "love": 73,
+    "spider": 74,
+    "sound": 75,
+    "phoenix": 76,
+    "portal": 78,
+    "rumble": 80,
+    "pain": 81,
+    "blizzard": 82,
+    "gravity": 84,
+    "mammoth": 86,
+    "t-rex": 88,
+    "trex": 88,
+    "dough": 90,
+    "shadow": 91,
+    "venom": 92,
+    "control": 93,
+    "gas": 94,
+    "spirit": 95,
+    "leopard": 96,
+    "yeti": 97,
+    "kitsune": 98,
     "dragon": 100,
-    "control": 98,
-    "kitsune": 96,
-    "magnet": 94,
-    "tiger": 92,
-    "leopard": 92,
-    "yeti": 91,
-    "spirit": 88,
-    "gas": 86,
-    "venom": 84,
-    "shadow": 82,
-    "dough": 80,
-    "t-rex": 78,
-    "trex": 78,
-    "mammoth": 77,
-    "gravity": 76,
-    # Legendary
-    "blizzard": 65,
-    "pain": 63,
-    "lightning": 61,
-    "rumble": 61,
-    "portal": 59,
-    "phoenix": 57,
-    "sound": 55,
-    "spider": 53,
-    "creation": 51,
-    "barrier": 51,
-    "love": 49,
-    "buddha": 47,
-    "quake": 45,
-    # Rare
-    "magma": 38,
-    "ghost": 36,
-    "rubber": 34,
-    "light": 32,
-    # Uncommon
-    "diamond": 26,
-    "eagle": 24,
-    "falcon": 24,
-    "dark": 22,
-    "sand": 20,
-    "ice": 18,
-    "flame": 16,
-    # Common
-    "spike": 12,
-    "smoke": 10,
-    "bomb": 8,
-    "spring": 7,
-    "blade": 6,
-    "chop": 6,
-    "spin": 4,
-    "rocket": 2,
 }
 
-MYTHICAL_FRUITS = {k for k, v in RARITY_RANK.items() if v >= 75}
 STORE = {}
+STORE_LOCK = threading.Lock()
 
 
-def cleanup(now):
-    expired = [k for k, v in STORE.items() if (now - v["reported_at"]) > TTL_SECONDS]
-    for k in expired:
-        del STORE[k]
+def fruit_rank(name: str) -> int:
+    return RARITY_RANK.get((name or "").strip().lower(), 0)
 
 
-def fruit_rank(name):
-    return RARITY_RANK.get(name.strip().lower(), 1)
+def prune_old_reports(now: float) -> None:
+    expired = [
+        key for key, item in STORE.items()
+        if (now - item["updated_at"]) > MAX_AGE_SECONDS
+    ]
+    for key in expired:
+        del STORE[key]
 
 
-def format_age(sec):
-    sec = max(0, int(sec))
-    return f"{sec // 60}m {sec % 60}s ago"
+class HubHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
 
+    def log_message(self, format, *args):
+        return
 
-class Handler(BaseHTTPRequestHandler):
-    def _send_json(self, code, data):
-        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
+    def _send_json(self, status_code: int, payload) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status_code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Api-Key")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.end_headers()
         self.wfile.write(body)
 
+    def do_OPTIONS(self):
+        self._send_json(200, {"ok": True})
+
     def do_GET(self):
         parsed = urlparse(self.path)
-        if parsed.path != "/api/fruits":
-            return self._send_json(404, {"detail": "Not found"})
+        if parsed.path in ("/", "/health"):
+            self._send_json(200, {"status": "ok"})
+            return
 
-        qs = parse_qs(parsed.query)
-        fruit_q = (qs.get("fruit", [""])[0]).strip().lower() or None
-        mythical_only = (qs.get("mythical_only", ["false"])[0]).lower() == "true"
+        if parsed.path != "/api/fruits":
+            self._send_json(404, {"detail": "Not found"})
+            return
+
+        params = parse_qs(parsed.query)
+        mythical_only = params.get("mythical_only", ["false"])[0].lower() in ("1", "true", "yes")
+        fruit_filter = (params.get("fruit", [""])[0] or "").strip().lower()
 
         now = time.time()
-        cleanup(now)
-
         results = []
-        for rec in STORE.values():
-            lower_fruits = [f.lower() for f in rec["fruits"]]
-            if fruit_q and not any(fruit_q in f for f in lower_fruits):
-                continue
-            if mythical_only and not any(f in MYTHICAL_FRUITS for f in lower_fruits):
-                continue
+        with STORE_LOCK:
+            prune_old_reports(now)
+            for item in STORE.values():
+                fruits = list(item["fruits"])
+                if fruit_filter and not any(fruit_filter in f.lower() for f in fruits):
+                    continue
+                if mythical_only and not any(fruit_rank(f) >= MYTHICAL_THRESHOLD for f in fruits):
+                    continue
 
-            age_sec = now - rec["reported_at"]
-            top_rank = max((fruit_rank(f) for f in rec["fruits"]), default=1)
-            results.append({
-                "placeId": rec["placeId"],
-                "jobId": rec["jobId"],
-                "fruits": rec["fruits"],
-                "top_rank": top_rank,
-                "age": format_age(age_sec),
-                "age_seconds": int(age_sec),
-            })
+                age_sec = max(0, int(now - item["updated_at"]))
+                results.append({
+                    "placeId": item["placeId"],
+                    "jobId": item["jobId"],
+                    "fruits": fruits,
+                    "topRank": item["topRank"],
+                    "age": f"{age_sec}s",
+                    "updatedAt": item["updated_at"],
+                })
 
-        results.sort(key=lambda x: (-x["top_rank"], x["age_seconds"]))
-        return self._send_json(200, results)
+        results.sort(key=lambda x: (-x["topRank"], x["updatedAt"]))
+        for r in results:
+            r.pop("updatedAt", None)
+
+        self._send_json(200, results)
 
     def do_POST(self):
-        if self.path != "/api/reports":
-            return self._send_json(404, {"detail": "Not found"})
+        parsed = urlparse(self.path)
+        if parsed.path != "/api/reports":
+            self._send_json(404, {"detail": "Not found"})
+            return
 
-        if self.headers.get("X-Api-Key") != API_KEY:
-            return self._send_json(401, {"detail": "Invalid API key"})
+        provided_key = (self.headers.get("X-Api-Key") or "").strip()
+        if provided_key != REPORT_API_KEY:
+            self._send_json(401, {"detail": "Invalid API key"})
+            return
 
-        length = int(self.headers.get("Content-Length", "0"))
         try:
-            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+
+        if length <= 0 or length > 1_000_000:
+            self._send_json(400, {"detail": "Invalid body length"})
+            return
+
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
         except Exception:
-            return self._send_json(400, {"detail": "Invalid JSON"})
+            self._send_json(400, {"detail": "Invalid JSON"})
+            return
 
-        place_id = payload.get("placeId")
-        job_id = str(payload.get("jobId", "")).strip()
-        fruits = payload.get("fruits")
+        if not isinstance(data, dict):
+            self._send_json(400, {"detail": "JSON object required"})
+            return
 
-        if not isinstance(place_id, int) or place_id <= 0 or len(job_id) < 4 or not isinstance(fruits, list) or not fruits:
-            return self._send_json(422, {"detail": "Invalid payload"})
+        place_id = data.get("placeId")
+        job_id = str(data.get("jobId") or "").strip()
+        fruits = data.get("fruits")
+
+        if not isinstance(place_id, int) or not job_id or not isinstance(fruits, list):
+            self._send_json(400, {"detail": "placeId, jobId, and fruits are required"})
+            return
+
+        cleaned_fruits = []
+        for f in fruits:
+            name = str(f or "").strip()
+            if name:
+                cleaned_fruits.append(name)
+
+        cleaned_fruits.sort(key=lambda name: (-fruit_rank(name), name.lower()))
+        top_rank = max([fruit_rank(name) for name in cleaned_fruits], default=0)
 
         now = time.time()
-        cleanup(now)
-
-        unique = list({str(f).strip(): None for f in fruits if str(f).strip()}.keys())
-        sorted_fruits = sorted(unique, key=lambda f: (-fruit_rank(f), f.lower()))
-
         key = f"{place_id}:{job_id}"
-        STORE[key] = {
+        record = {
             "placeId": place_id,
             "jobId": job_id,
-            "fruits": sorted_fruits,
-            "reported_at": now,
+            "fruits": cleaned_fruits,
+            "topRank": top_rank,
+            "updated_at": now,
         }
-        return self._send_json(200, {"status": "ok", "key": key, "fruits": sorted_fruits})
+
+        with STORE_LOCK:
+            prune_old_reports(now)
+            STORE[key] = record
+
+        self._send_json(200, {"status": "stored", "jobId": job_id, "topRank": top_rank})
+
+
+def main():
+    port = int(os.environ.get("PORT", "10000"))
+    server = ThreadingHTTPServer(("0.0.0.0", port), HubHandler)
+    print(f"Blox Hub server running on 0.0.0.0:{port}")
+    server.serve_forever()
 
 
 if __name__ == "__main__":
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"Running on http://{HOST}:{PORT}")
-    server.serve_forever()
+    main()
