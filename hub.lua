@@ -5,7 +5,10 @@ local TeleportService = game:GetService("TeleportService")
 local player = Players.LocalPlayer
 
 local Config = {
-	ApiBase = "https://your-app-name.onrender.com/api/fruits",
+	-- بدّل هذا الرابط إلى رابط استضافتك بعد الرفع، مثل:
+	-- "https://YOUR-SERVICE.onrender.com/api/fruits"
+	ApiBase = "https://YOUR-SERVICE.onrender.com/api/fruits",
+	RefreshInterval = 20,
 	PlaceIds = {
 		Sea1 = 2753915549,
 		Sea2 = 4442272183,
@@ -14,6 +17,7 @@ local Config = {
 }
 
 local mythicalOnly = true
+local isLoading = false
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "BloxHubUI"
@@ -97,6 +101,16 @@ toggleBtn.Position = UDim2.fromOffset(120, 0)
 toggleBtn.Text = "Mythical: ON"
 toggleBtn.Parent = controls
 
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -280, 1, 0)
+statusLabel.Position = UDim2.fromOffset(278, 0)
+statusLabel.BackgroundTransparency = 1
+statusLabel.TextColor3 = Color3.fromRGB(190, 200, 215)
+statusLabel.TextXAlignment = Enum.TextXAlignment.Right
+statusLabel.TextScaled = true
+statusLabel.Text = "Ready"
+statusLabel.Parent = controls
+
 local function httpGetSafe(url)
 	local ok, res = pcall(function()
 		return game:HttpGet(url)
@@ -147,9 +161,17 @@ local function renderServers(servers)
 		joinBtn.Text = "Join"
 		joinBtn.Parent = row
 
+		local joining = false
 		joinBtn.MouseButton1Click:Connect(function()
+			if joining then return end
+			joining = true
+			joinBtn.Text = "..."
 			pcall(function()
 				TeleportService:TeleportToPlaceInstance(srv.placeId, srv.jobId, player)
+			end)
+			task.delay(3, function()
+				joining = false
+				joinBtn.Text = "Join"
 			end)
 		end)
 	end
@@ -157,16 +179,30 @@ local function renderServers(servers)
 end
 
 local function reloadFinder()
+	if isLoading then return end
+	isLoading = true
+	statusLabel.Text = "Loading..."
+
 	local url = string.format("%s?mythical_only=%s", Config.ApiBase, tostring(mythicalOnly))
 	local raw = httpGetSafe(url)
 	if not raw then
 		renderServers({})
+		statusLabel.Text = "Offline / Check URL"
+		isLoading = false
 		return
 	end
+
 	local ok, decoded = pcall(function()
 		return HttpService:JSONDecode(raw)
 	end)
-	renderServers((ok and type(decoded) == "table") and decoded or {})
+	if ok and type(decoded) == "table" then
+		renderServers(decoded)
+		statusLabel.Text = string.format("Servers: %d", #decoded)
+	else
+		renderServers({})
+		statusLabel.Text = "Invalid JSON"
+	end
+	isLoading = false
 end
 
 refreshBtn.MouseButton1Click:Connect(reloadFinder)
@@ -195,3 +231,10 @@ teleportsPage.CanvasSize = UDim2.fromOffset(0, teleportsLayout.AbsoluteContentSi
 
 switchTab("Finder")
 reloadFinder()
+
+task.spawn(function()
+	while true do
+		task.wait(Config.RefreshInterval)
+		reloadFinder()
+	end
+end)
