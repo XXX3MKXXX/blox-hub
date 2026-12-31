@@ -2,7 +2,6 @@ local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local TeleportService = game:GetService("TeleportService")
 local UserInputService = game:GetService("UserInputService")
-local RunService = game:GetService("RunService")
 
 local player = Players.LocalPlayer
 
@@ -14,6 +13,16 @@ local Config = {
 	AutoReportInterval = 30,
 	ReportCooldownPerJob = 120,
 	CollectInterval = 2.5,
+	PendingFile = "bloxhub_pending_join.json",
+}
+
+local PlaceLabels = {
+	[2753915549] = "S1",
+	[4442272183] = "S2",
+	[7449423635] = "S3",
+	[79091703265657] = "S2-Sub",
+	[85211729168715] = "Sub",
+	[100117331123089] = "Sub",
 }
 
 local FruitCatalog = {
@@ -105,6 +114,39 @@ local isLoading = false
 local lastReportedTimeByJob = {}
 local espObjects = {}
 
+local function savePendingJoin(placeId, jobId)
+	if type(writefile) ~= "function" then return end
+	pcall(function()
+		writefile(Config.PendingFile, HttpService:JSONEncode({
+			placeId = tonumber(placeId),
+			jobId = tostring(jobId),
+			time = os.time(),
+		}))
+	end)
+end
+
+local function clearPendingJoin()
+	if type(delfile) == "function" and type(isfile) == "function" then
+		pcall(function()
+			if isfile(Config.PendingFile) then delfile(Config.PendingFile) end
+		end)
+	end
+end
+
+local function readPendingJoin()
+	if type(readfile) ~= "function" or type(isfile) ~= "function" then return nil end
+	local ok, data = pcall(function()
+		if not isfile(Config.PendingFile) then return nil end
+		return HttpService:JSONDecode(readfile(Config.PendingFile))
+	end)
+	if ok and type(data) == "table" and data.placeId and data.jobId then
+		if (os.time() - (tonumber(data.time) or 0)) <= 180 then
+			return data
+		end
+	end
+	return nil
+end
+
 local gui = Instance.new("ScreenGui")
 gui.Name = "BloxHubUI"
 gui.ResetOnSpawn = false
@@ -140,7 +182,7 @@ titleLabel.Position = UDim2.fromOffset(10, 0)
 titleLabel.BackgroundTransparency = 1
 titleLabel.TextColor3 = Color3.fromRGB(235, 240, 248)
 titleLabel.TextXAlignment = Enum.TextXAlignment.Left
-titleLabel.Text = "Blox Hub — ESP + Auto Collect"
+titleLabel.Text = "Blox Hub — Cross-Sea Join"
 titleLabel.Parent = topBar
 
 local closeBtn = Instance.new("TextButton")
@@ -486,6 +528,38 @@ local function reportCurrentServer(force)
 	end
 end
 
+local function joinReportServer(placeId, jobId, statusLbl)
+	placeId = tonumber(placeId)
+	jobId = tostring(jobId or "")
+	if not placeId or jobId == "" then
+		statusLbl.Text = "Bad server data"
+		return
+	end
+
+	local currentPlaceId = tonumber(game.PlaceId)
+	if currentPlaceId == placeId then
+		clearPendingJoin()
+		statusLbl.Text = "Joining instance..."
+		local ok, err = pcall(function()
+			TeleportService:TeleportToPlaceInstance(placeId, jobId, player)
+		end)
+		if not ok then
+			statusLbl.Text = "TP Err: " .. tostring(err)
+		end
+		return
+	end
+
+	-- عالم مختلف: احفظ البلاغ وانتقل أولاً إلى عالم البلاغ
+	savePendingJoin(placeId, jobId)
+	statusLbl.Text = "Hopping to Sea..."
+	local ok, err = pcall(function()
+		TeleportService:Teleport(placeId, player)
+	end)
+	if not ok then
+		statusLbl.Text = "Sea TP Err: " .. tostring(err)
+	end
+end
+
 local function clearRows()
 	for _, child in ipairs(finderPage:GetChildren()) do
 		if child:IsA("Frame") and child ~= controls then
@@ -514,65 +588,59 @@ local function renderServers(servers)
 		return
 	end
 
+	local currentPlaceId = tonumber(game.PlaceId)
+
 	for _, srv in ipairs(servers) do
+		local placeId = tonumber(srv.placeId)
+		local jobId = tostring(srv.jobId or "")
+		local placeTag = PlaceLabels[placeId] or tostring(placeId or "?")
+		local samePlace = (placeId ~= nil and currentPlaceId ~= nil and placeId == currentPlaceId)
+
 		local row = Instance.new("Frame")
 		row.Size = UDim2.new(1, -8, 0, 44)
 		row.BackgroundColor3 = Color3.fromRGB(40, 45, 56)
 		row.Parent = finderPage
 
 		local label = Instance.new("TextLabel")
-		label.Size = UDim2.new(0.62, -8, 1, 0)
+		label.Size = UDim2.new(0.60, -8, 1, 0)
 		label.Position = UDim2.fromOffset(8, 0)
 		label.BackgroundTransparency = 1
 		label.TextColor3 = Color3.fromRGB(240, 244, 248)
 		label.TextXAlignment = Enum.TextXAlignment.Left
 		label.TextScaled = true
-		label.Text = string.format("%s (%s)", table.concat(srv.fruits or {}, " > "), tostring(srv.age or ""))
+		label.Text = string.format("[%s] %s (%s)", placeTag, table.concat(srv.fruits or {}, " > "), tostring(srv.age or ""))
 		label.Parent = row
 
 		local copyBtn = Instance.new("TextButton")
 		copyBtn.Size = UDim2.new(0.14, -4, 0.72, 0)
-		copyBtn.Position = UDim2.new(0.63, 0, 0.14, 0)
+		copyBtn.Position = UDim2.new(0.61, 0, 0.14, 0)
 		copyBtn.Text = "Copy"
 		copyBtn.Parent = row
 
 		local joinBtn = Instance.new("TextButton")
-		joinBtn.Size = UDim2.new(0.21, -4, 0.72, 0)
-		joinBtn.Position = UDim2.new(0.78, 0, 0.14, 0)
-		joinBtn.Text = "Join"
+		joinBtn.Size = UDim2.new(0.23, -4, 0.72, 0)
+		joinBtn.Position = UDim2.new(0.76, 0, 0.14, 0)
+		joinBtn.Text = samePlace and "Join" or ("Go " .. placeTag)
+		joinBtn.BackgroundColor3 = samePlace and Color3.fromRGB(55, 110, 185) or Color3.fromRGB(145, 95, 35)
+		joinBtn.TextColor3 = Color3.new(1, 1, 1)
 		joinBtn.Parent = row
 
 		copyBtn.MouseButton1Click:Connect(function()
 			if setclipboard then
-				setclipboard(tostring(srv.jobId or ""))
-				statusLabel.Text = "JobId copied"
+				setclipboard(string.format("placeId=%s | jobId=%s", tostring(placeId or ""), jobId))
+				statusLabel.Text = "Copied IDs"
 			end
 		end)
 
 		local joining = false
 		joinBtn.MouseButton1Click:Connect(function()
 			if joining then return end
-			local placeId = tonumber(srv.placeId)
-			local jobId = tostring(srv.jobId or "")
-			if not placeId or jobId == "" then
-				statusLabel.Text = "Bad server data"
-				return
-			end
-			if placeId ~= tonumber(game.PlaceId) then
-				statusLabel.Text = "Wrong Sea (773)"
-				return
-			end
 			joining = true
 			joinBtn.Text = "..."
-			local ok, err = pcall(function()
-				TeleportService:TeleportToPlaceInstance(placeId, jobId, player)
-			end)
-			if not ok then
-				statusLabel.Text = "TP Err: " .. tostring(err)
-			end
+			joinReportServer(placeId, jobId, statusLabel)
 			task.delay(3, function()
 				joining = false
-				joinBtn.Text = "Join"
+				joinBtn.Text = samePlace and "Join" or ("Go " .. placeTag)
 			end)
 		end)
 	end
@@ -631,39 +699,4 @@ espBtn.MouseButton1Click:Connect(function()
 	updateEsp()
 end)
 
-collectBtn.MouseButton1Click:Connect(function()
-	autoCollectEnabled = not autoCollectEnabled
-	collectBtn.Text = autoCollectEnabled and "Collect: ON" or "Collect: OFF"
-	collectBtn.BackgroundColor3 = autoCollectEnabled and Color3.fromRGB(38, 120, 72) or Color3.fromRGB(120, 75, 35)
-end)
-
-reloadFinder()
-updateEsp()
-
-task.spawn(function()
-	while true do
-		pcall(updateEsp)
-		task.wait(1.2)
-	end
-end)
-
-task.spawn(function()
-	while true do
-		pcall(collectNearestFruitOnce)
-		task.wait(Config.CollectInterval)
-	end
-end)
-
-task.spawn(function()
-	while true do
-		pcall(reportCurrentServer, false)
-		task.wait(Config.AutoReportInterval)
-	end
-end)
-
-task.spawn(function()
-	while true do
-		task.wait(Config.RefreshInterval)
-		reloadFinder()
-	end
-end)
+collectBtn.MouseButton1Click:Conne
