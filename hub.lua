@@ -8,7 +8,9 @@ local player = Players.LocalPlayer
 local Config = {
 	ApiBase = "https://blox-hub.onrender.com/api/fruits",
 	ReportUrl = "https://blox-hub.onrender.com/api/reports",
+	ApiKey = "6c930663a6b27bdc3af7d89ae4797586",
 	RefreshInterval = 20,
+	AutoReportInterval = 35,
 	PlaceIds = {
 		Sea1 = 2753915549,
 		Sea2 = 4442272183,
@@ -17,14 +19,16 @@ local Config = {
 }
 
 local mythicalOnly = true
+local autoReportEnabled = true
 local isLoading = false
+local lastReportedSignature = ""
+local lastReportTime = 0
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "BloxHubUI"
 gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
--- زر صغير لإعادة فتح الواجهة بعد إغلاقها
 local toggleOpenBtn = Instance.new("TextButton")
 toggleOpenBtn.Name = "OpenHubBtn"
 toggleOpenBtn.Size = UDim2.fromOffset(92, 32)
@@ -36,14 +40,13 @@ toggleOpenBtn.Visible = false
 toggleOpenBtn.Parent = gui
 
 local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(540, 360)
+main.Size = UDim2.fromOffset(540, 380)
 main.Position = UDim2.fromScale(0.5, 0.5)
 main.AnchorPoint = Vector2.new(0.5, 0.5)
 main.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 main.BorderSizePixel = 0
 main.Parent = gui
 
--- شريط علوي قابل للسحب + زر إغلاق X
 local topBar = Instance.new("Frame")
 topBar.Size = UDim2.new(1, 0, 0, 34)
 topBar.BackgroundColor3 = Color3.fromRGB(15, 17, 22)
@@ -56,7 +59,7 @@ titleLabel.Position = UDim2.fromOffset(10, 0)
 titleLabel.BackgroundTransparency = 1
 titleLabel.TextColor3 = Color3.fromRGB(235, 240, 248)
 titleLabel.TextXAlignment = Enum.TextXAlignment.Left
-titleLabel.Text = "Blox Hub"
+titleLabel.Text = "Blox Hub — Auto Report"
 titleLabel.Parent = topBar
 
 local closeBtn = Instance.new("TextButton")
@@ -77,7 +80,7 @@ toggleOpenBtn.MouseButton1Click:Connect(function()
 	toggleOpenBtn.Visible = false
 end)
 
--- سحب النافذة باللمس أو الماوس
+-- سحب النافذة
 do
 	local dragging = false
 	local dragStart, startPos
@@ -162,19 +165,27 @@ controls.BackgroundTransparency = 1
 controls.Parent = finderPage
 
 local refreshBtn = Instance.new("TextButton")
-refreshBtn.Size = UDim2.fromOffset(100, 30)
+refreshBtn.Size = UDim2.fromOffset(80, 30)
 refreshBtn.Text = "Refresh"
 refreshBtn.Parent = controls
 
 local toggleBtn = Instance.new("TextButton")
-toggleBtn.Size = UDim2.fromOffset(130, 30)
-toggleBtn.Position = UDim2.fromOffset(108, 0)
+toggleBtn.Size = UDim2.fromOffset(115, 30)
+toggleBtn.Position = UDim2.fromOffset(86, 0)
 toggleBtn.Text = "Mythical: ON"
 toggleBtn.Parent = controls
 
+local autoRepBtn = Instance.new("TextButton")
+autoRepBtn.Size = UDim2.fromOffset(125, 30)
+autoRepBtn.Position = UDim2.fromOffset(207, 0)
+autoRepBtn.BackgroundColor3 = Color3.fromRGB(38, 120, 72)
+autoRepBtn.TextColor3 = Color3.new(1, 1, 1)
+autoRepBtn.Text = "Auto Rep: ON"
+autoRepBtn.Parent = controls
+
 local statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -248, 1, 0)
-statusLabel.Position = UDim2.fromOffset(244, 0)
+statusLabel.Size = UDim2.new(1, -340, 1, 0)
+statusLabel.Position = UDim2.fromOffset(338, 0)
 statusLabel.BackgroundTransparency = 1
 statusLabel.TextColor3 = Color3.fromRGB(190, 200, 215)
 statusLabel.TextXAlignment = Enum.TextXAlignment.Right
@@ -189,15 +200,98 @@ local function httpGetSafe(url)
 	if ok and type(res) == "string" then
 		return res
 	end
-	if type(request) == "function" then
+	local req = (syn and syn.request) or (http and http.request) or request or http_request
+	if type(req) == "function" then
 		local reqOk, resp = pcall(function()
-			return request({ Url = url, Method = "GET" })
+			return req({ Url = url, Method = "GET" })
 		end)
 		if reqOk and resp and resp.Body then
 			return resp.Body
 		end
 	end
 	return nil
+end
+
+local function httpPostSafe(url, headers, body)
+	local req = (syn and syn.request) or (http and http.request) or request or http_request
+	if type(req) == "function" then
+		local ok, resp = pcall(function()
+			return req({
+				Url = url,
+				Method = "POST",
+				Headers = headers,
+				Body = body,
+			})
+		end)
+		if ok then return resp end
+	end
+	return nil
+end
+
+local function isInsideCharacterOrBackpack(obj)
+	local p = obj.Parent
+	while p and p ~= workspace do
+		if p:IsA("Model") and Players:GetPlayerFromCharacter(p) then
+			return true
+		end
+		if p:IsA("Backpack") then
+			return true
+		end
+		p = p.Parent
+	end
+	return false
+end
+
+local function scanCurrentServerFruits()
+	local found = {}
+	local seen = {}
+
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("Tool") and not isInsideCharacterOrBackpack(obj) then
+			local lower = string.lower(obj.Name)
+			if string.find(lower, "fruit", 1, true) then
+				local clean = obj.Name:gsub("%s*[Ff]ruit%s*$", "")
+				clean = clean:gsub("^%s+", ""):gsub("%s+$", "")
+				if clean ~= "" and not seen[clean] then
+					seen[clean] = true
+					table.insert(found, clean)
+				end
+			end
+		end
+	end
+	table.sort(found)
+	return found
+end
+
+local function reportCurrentServer(force)
+	if not autoReportEnabled and not force then return end
+	local fruits = scanCurrentServerFruits()
+	if #fruits == 0 then
+		return
+	end
+
+	local signature = tostring(game.JobId) .. "|" .. table.concat(fruits, ",")
+	local now = os.time()
+	if not force and signature == lastReportedSignature and (now - lastReportTime) < 300 then
+		return
+	end
+
+	local payload = HttpService:JSONEncode({
+		placeId = game.PlaceId,
+		jobId = tostring(game.JobId),
+		fruits = fruits,
+	})
+
+	local resp = httpPostSafe(Config.ReportUrl, {
+		["Content-Type"] = "application/json",
+		["X-Api-Key"] = Config.ApiKey,
+	}, payload)
+
+	if resp then
+		lastReportedSignature = signature
+		lastReportTime = now
+		statusLabel.Text = "Reported: " .. tostring(#fruits)
+	end
 end
 
 local function clearRows()
@@ -222,7 +316,7 @@ local function renderServers(servers)
 		emptyLbl.BackgroundTransparency = 1
 		emptyLbl.TextColor3 = Color3.fromRGB(200, 210, 225)
 		emptyLbl.TextWrapped = true
-		emptyLbl.Text = "لا توجد سيرفرات مسجلة حالياً. أرسل بلاغاً إلى /api/reports لاختبار القائمة."
+		emptyLbl.Text = "لا توجد سيرفرات مسجلة حالياً. الفحص التلقائي شغال ويرفع أي فاكهة حقيقية تظهر."
 		emptyLbl.Parent = emptyRow
 		finderPage.CanvasSize = UDim2.fromOffset(0, 110)
 		return
@@ -255,7 +349,7 @@ local function renderServers(servers)
 			if joining then return end
 			joining = true
 			joinBtn.Text = "..."
-			local ok, err = pcall(function()
+			local ok = pcall(function()
 				TeleportService:TeleportToPlaceInstance(srv.placeId, srv.jobId, player)
 			end)
 			if not ok then
@@ -297,11 +391,21 @@ local function reloadFinder()
 	isLoading = false
 end
 
-refreshBtn.MouseButton1Click:Connect(reloadFinder)
+refreshBtn.MouseButton1Click:Connect(function()
+	reportCurrentServer(true)
+	reloadFinder()
+end)
+
 toggleBtn.MouseButton1Click:Connect(function()
 	mythicalOnly = not mythicalOnly
 	toggleBtn.Text = mythicalOnly and "Mythical: ON" or "Mythical: ALL"
 	reloadFinder()
+end)
+
+autoRepBtn.MouseButton1Click:Connect(function()
+	autoReportEnabled = not autoReportEnabled
+	autoRepBtn.Text = autoReportEnabled and "Auto Rep: ON" or "Auto Rep: OFF"
+	autoRepBtn.BackgroundColor3 = autoReportEnabled and Color3.fromRGB(38, 120, 72) or Color3.fromRGB(110, 50, 50)
 end)
 
 local tpStatus = Instance.new("TextLabel")
@@ -335,6 +439,13 @@ teleportsPage.CanvasSize = UDim2.fromOffset(0, teleportsLayout.AbsoluteContentSi
 
 switchTab("Finder")
 reloadFinder()
+
+task.spawn(function()
+	while true do
+		pcall(reportCurrentServer, false)
+		task.wait(Config.AutoReportInterval)
+	end
+end)
 
 task.spawn(function()
 	while true do
