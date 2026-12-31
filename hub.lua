@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local TeleportService = game:GetService("TeleportService")
 local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
 
 local player = Players.LocalPlayer
 
@@ -12,6 +13,7 @@ local Config = {
 	RefreshInterval = 20,
 	AutoReportInterval = 30,
 	ReportCooldownPerJob = 120,
+	CollectInterval = 2.5,
 }
 
 local FruitCatalog = {
@@ -97,8 +99,11 @@ end
 
 local mythicalOnly = true
 local autoReportEnabled = true
+local espEnabled = true
+local autoCollectEnabled = false
 local isLoading = false
 local lastReportedTimeByJob = {}
+local espObjects = {}
 
 local gui = Instance.new("ScreenGui")
 gui.Name = "BloxHubUI"
@@ -116,7 +121,7 @@ toggleOpenBtn.Visible = false
 toggleOpenBtn.Parent = gui
 
 local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(540, 380)
+main.Size = UDim2.fromOffset(580, 400)
 main.Position = UDim2.fromScale(0.5, 0.5)
 main.AnchorPoint = Vector2.new(0.5, 0.5)
 main.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
@@ -135,7 +140,7 @@ titleLabel.Position = UDim2.fromOffset(10, 0)
 titleLabel.BackgroundTransparency = 1
 titleLabel.TextColor3 = Color3.fromRGB(235, 240, 248)
 titleLabel.TextXAlignment = Enum.TextXAlignment.Left
-titleLabel.Text = "Blox Hub — Auto Report"
+titleLabel.Text = "Blox Hub — ESP + Auto Collect"
 titleLabel.Parent = topBar
 
 local closeBtn = Instance.new("TextButton")
@@ -201,32 +206,48 @@ finderLayout.Padding = UDim.new(0, 6)
 finderLayout.Parent = finderPage
 
 local controls = Instance.new("Frame")
-controls.Size = UDim2.new(1, -8, 0, 34)
+controls.Size = UDim2.new(1, -8, 0, 68)
 controls.BackgroundTransparency = 1
 controls.Parent = finderPage
 
 local refreshBtn = Instance.new("TextButton")
-refreshBtn.Size = UDim2.fromOffset(80, 30)
+refreshBtn.Size = UDim2.fromOffset(82, 30)
 refreshBtn.Text = "Refresh"
 refreshBtn.Parent = controls
 
 local toggleBtn = Instance.new("TextButton")
 toggleBtn.Size = UDim2.fromOffset(115, 30)
-toggleBtn.Position = UDim2.fromOffset(86, 0)
+toggleBtn.Position = UDim2.fromOffset(88, 0)
 toggleBtn.Text = "Mythical: ON"
 toggleBtn.Parent = controls
 
 local autoRepBtn = Instance.new("TextButton")
-autoRepBtn.Size = UDim2.fromOffset(125, 30)
-autoRepBtn.Position = UDim2.fromOffset(207, 0)
+autoRepBtn.Size = UDim2.fromOffset(118, 30)
+autoRepBtn.Position = UDim2.fromOffset(209, 0)
 autoRepBtn.BackgroundColor3 = Color3.fromRGB(38, 120, 72)
 autoRepBtn.TextColor3 = Color3.new(1, 1, 1)
 autoRepBtn.Text = "Auto Rep: ON"
 autoRepBtn.Parent = controls
 
+local espBtn = Instance.new("TextButton")
+espBtn.Size = UDim2.fromOffset(92, 30)
+espBtn.Position = UDim2.fromOffset(0, 36)
+espBtn.BackgroundColor3 = Color3.fromRGB(45, 95, 165)
+espBtn.TextColor3 = Color3.new(1, 1, 1)
+espBtn.Text = "ESP: ON"
+espBtn.Parent = controls
+
+local collectBtn = Instance.new("TextButton")
+collectBtn.Size = UDim2.fromOffset(125, 30)
+collectBtn.Position = UDim2.fromOffset(98, 36)
+collectBtn.BackgroundColor3 = Color3.fromRGB(120, 75, 35)
+collectBtn.TextColor3 = Color3.new(1, 1, 1)
+collectBtn.Text = "Collect: OFF"
+collectBtn.Parent = controls
+
 local statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -340, 1, 0)
-statusLabel.Position = UDim2.fromOffset(338, 0)
+statusLabel.Size = UDim2.new(1, -235, 0, 30)
+statusLabel.Position = UDim2.fromOffset(232, 36)
 statusLabel.BackgroundTransparency = 1
 statusLabel.TextColor3 = Color3.fromRGB(190, 200, 215)
 statusLabel.TextXAlignment = Enum.TextXAlignment.Right
@@ -286,20 +307,144 @@ local function isInsideCharacterOrBackpack(obj)
 	return false
 end
 
-local function scanCurrentServerFruits()
-	local found = {}
-	local seen = {}
+local function getFruitPart(tool)
+	if tool:FindFirstChild("Handle") and tool.Handle:IsA("BasePart") then
+		return tool.Handle
+	end
+	for _, d in ipairs(tool:GetDescendants()) do
+		if d:IsA("BasePart") then
+			return d
+		end
+	end
+	return nil
+end
 
+local function findDroppedFruits()
+	local results = {}
 	for _, obj in ipairs(workspace:GetDescendants()) do
 		if obj:IsA("Tool") and not isInsideCharacterOrBackpack(obj) then
 			local lower = string.lower(obj.Name)
 			if string.find(lower, "fruit", 1, true) then
-				local clean = normalizeFruitName(obj.Name)
-				if clean ~= "" and not seen[clean] then
-					seen[clean] = true
-					table.insert(found, clean)
+				local part = getFruitPart(obj)
+				if part then
+					table.insert(results, {
+						tool = obj,
+						part = part,
+						name = normalizeFruitName(obj.Name),
+					})
 				end
 			end
+		end
+	end
+	return results
+end
+
+local function clearEsp()
+	for tool, data in pairs(espObjects) do
+		if data.billboard then pcall(function() data.billboard:Destroy() end) end
+		if data.highlight then pcall(function() data.highlight:Destroy() end) end
+		espObjects[tool] = nil
+	end
+end
+
+local function updateEsp()
+	if not espEnabled then
+		clearEsp()
+		return
+	end
+
+	local hrp = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	local fruits = findDroppedFruits()
+	local activeSet = {}
+
+	for _, item in ipairs(fruits) do
+		local tool = item.tool
+		local part = item.part
+		activeSet[tool] = true
+
+		local entry = espObjects[tool]
+		if not entry then
+			local bb = Instance.new("BillboardGui")
+			bb.Size = UDim2.fromOffset(180, 42)
+			bb.StudsOffset = Vector3.new(0, 3, 0)
+			bb.AlwaysOnTop = true
+			bb.Parent = part
+
+			local lbl = Instance.new("TextLabel")
+			lbl.Size = UDim2.fromScale(1, 1)
+			lbl.BackgroundTransparency = 0.35
+			lbl.BackgroundColor3 = Color3.fromRGB(15, 18, 25)
+			lbl.TextColor3 = Color3.fromRGB(255, 225, 90)
+			lbl.TextScaled = true
+			lbl.Parent = bb
+
+			local hl = Instance.new("Highlight")
+			hl.FillColor = Color3.fromRGB(255, 200, 50)
+			hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+			hl.FillTransparency = 0.45
+			hl.Parent = tool
+
+			entry = { billboard = bb, label = lbl, highlight = hl }
+			espObjects[tool] = entry
+		end
+
+		local distText = ""
+		if hrp then
+			local dist = math.floor((hrp.Position - part.Position).Magnitude)
+			distText = " [" .. tostring(dist) .. "m]"
+		end
+		entry.label.Text = item.name .. distText
+	end
+
+	for tool in pairs(espObjects) do
+		if not activeSet[tool] or not tool.Parent then
+			local data = espObjects[tool]
+			if data.billboard then pcall(function() data.billboard:Destroy() end) end
+			if data.highlight then pcall(function() data.highlight:Destroy() end) end
+			espObjects[tool] = nil
+		end
+	end
+end
+
+local function collectNearestFruitOnce()
+	if not autoCollectEnabled then return end
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return end
+
+	local fruits = findDroppedFruits()
+	if #fruits == 0 then return end
+
+	table.sort(fruits, function(a, b)
+		return (a.part.Position - hrp.Position).Magnitude < (b.part.Position - hrp.Position).Magnitude
+	end)
+
+	local target = fruits[1]
+	local targetPos = target.part.Position + Vector3.new(0, 2, 0)
+	local dist = (targetPos - hrp.Position).Magnitude
+
+	if dist > 8 then
+		local steps = math.clamp(math.ceil(dist / 35), 1, 8)
+		for i = 1, steps do
+			if not autoCollectEnabled or not target.part.Parent then break end
+			local alpha = i / steps
+			hrp.CFrame = CFrame.new(hrp.Position:Lerp(targetPos, alpha))
+			task.wait(0.12)
+		end
+	else
+		hrp.CFrame = CFrame.new(targetPos)
+	end
+
+	statusLabel.Text = "Collected: " .. target.name
+end
+
+local function scanCurrentServerFruits()
+	local found = {}
+	local seen = {}
+	for _, item in ipairs(findDroppedFruits()) do
+		if item.name ~= "" and not seen[item.name] then
+			seen[item.name] = true
+			table.insert(found, item.name)
 		end
 	end
 	table.sort(found)
@@ -363,9 +508,9 @@ local function renderServers(servers)
 		emptyLbl.BackgroundTransparency = 1
 		emptyLbl.TextColor3 = Color3.fromRGB(200, 210, 225)
 		emptyLbl.TextWrapped = true
-		emptyLbl.Text = "لا توجد سيرفرات مسجلة حالياً. الفحص التلقائي شغال ويرفع أي فاكهة حقيقية تظهر."
+		emptyLbl.Text = "لا توجد سيرفرات مسجلة حالياً. ESP وAuto Report شغالان."
 		emptyLbl.Parent = emptyRow
-		finderPage.CanvasSize = UDim2.fromOffset(0, 110)
+		finderPage.CanvasSize = UDim2.fromOffset(0, 140)
 		return
 	end
 
@@ -376,7 +521,7 @@ local function renderServers(servers)
 		row.Parent = finderPage
 
 		local label = Instance.new("TextLabel")
-		label.Size = UDim2.new(0.75, -8, 1, 0)
+		label.Size = UDim2.new(0.62, -8, 1, 0)
 		label.Position = UDim2.fromOffset(8, 0)
 		label.BackgroundTransparency = 1
 		label.TextColor3 = Color3.fromRGB(240, 244, 248)
@@ -385,11 +530,24 @@ local function renderServers(servers)
 		label.Text = string.format("%s (%s)", table.concat(srv.fruits or {}, " > "), tostring(srv.age or ""))
 		label.Parent = row
 
+		local copyBtn = Instance.new("TextButton")
+		copyBtn.Size = UDim2.new(0.14, -4, 0.72, 0)
+		copyBtn.Position = UDim2.new(0.63, 0, 0.14, 0)
+		copyBtn.Text = "Copy"
+		copyBtn.Parent = row
+
 		local joinBtn = Instance.new("TextButton")
-		joinBtn.Size = UDim2.new(0.23, -6, 0.72, 0)
-		joinBtn.Position = UDim2.new(0.76, 0, 0.14, 0)
+		joinBtn.Size = UDim2.new(0.21, -4, 0.72, 0)
+		joinBtn.Position = UDim2.new(0.78, 0, 0.14, 0)
 		joinBtn.Text = "Join"
 		joinBtn.Parent = row
+
+		copyBtn.MouseButton1Click:Connect(function()
+			if setclipboard then
+				setclipboard(tostring(srv.jobId or ""))
+				statusLabel.Text = "JobId copied"
+			end
+		end)
 
 		local joining = false
 		joinBtn.MouseButton1Click:Connect(function()
@@ -398,6 +556,10 @@ local function renderServers(servers)
 			local jobId = tostring(srv.jobId or "")
 			if not placeId or jobId == "" then
 				statusLabel.Text = "Bad server data"
+				return
+			end
+			if placeId ~= tonumber(game.PlaceId) then
+				statusLabel.Text = "Wrong Sea (773)"
 				return
 			end
 			joining = true
@@ -414,7 +576,7 @@ local function renderServers(servers)
 			end)
 		end)
 	end
-	finderPage.CanvasSize = UDim2.fromOffset(0, finderLayout.AbsoluteContentSize.Y + 54)
+	finderPage.CanvasSize = UDim2.fromOffset(0, finderLayout.AbsoluteContentSize.Y + 88)
 end
 
 local function reloadFinder()
@@ -447,6 +609,7 @@ end
 refreshBtn.MouseButton1Click:Connect(function()
 	reportCurrentServer(true)
 	reloadFinder()
+	updateEsp()
 end)
 
 toggleBtn.MouseButton1Click:Connect(function()
@@ -461,7 +624,35 @@ autoRepBtn.MouseButton1Click:Connect(function()
 	autoRepBtn.BackgroundColor3 = autoReportEnabled and Color3.fromRGB(38, 120, 72) or Color3.fromRGB(110, 50, 50)
 end)
 
+espBtn.MouseButton1Click:Connect(function()
+	espEnabled = not espEnabled
+	espBtn.Text = espEnabled and "ESP: ON" or "ESP: OFF"
+	espBtn.BackgroundColor3 = espEnabled and Color3.fromRGB(45, 95, 165) or Color3.fromRGB(80, 85, 95)
+	updateEsp()
+end)
+
+collectBtn.MouseButton1Click:Connect(function()
+	autoCollectEnabled = not autoCollectEnabled
+	collectBtn.Text = autoCollectEnabled and "Collect: ON" or "Collect: OFF"
+	collectBtn.BackgroundColor3 = autoCollectEnabled and Color3.fromRGB(38, 120, 72) or Color3.fromRGB(120, 75, 35)
+end)
+
 reloadFinder()
+updateEsp()
+
+task.spawn(function()
+	while true do
+		pcall(updateEsp)
+		task.wait(1.2)
+	end
+end)
+
+task.spawn(function()
+	while true do
+		pcall(collectNearestFruitOnce)
+		task.wait(Config.CollectInterval)
+	end
+end)
 
 task.spawn(function()
 	while true do
