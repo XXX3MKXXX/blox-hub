@@ -5,9 +5,7 @@ local TeleportService = game:GetService("TeleportService")
 local player = Players.LocalPlayer
 
 local Config = {
-	-- بدّل هذا الرابط إلى رابط استضافتك بعد الرفع، مثل:
-	-- "https://YOUR-SERVICE.onrender.com/api/fruits"
-	ApiBase = "https://YOUR-SERVICE.onrender.com/api/fruits",
+	ApiBase = "https://blox-hub.onrender.com/api/fruits",
 	RefreshInterval = 20,
 	PlaceIds = {
 		Sea1 = 2753915549,
