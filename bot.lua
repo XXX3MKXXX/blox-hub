@@ -13,10 +13,27 @@ local BotConfig = {
 	MaxServersPerFetch = 100,
 	VisitedFile = "bloxhub_bot_visited.json",
 	SendEmptyServerHeartbeat = true,
+	AllowedPlaces = {
+		2753915549, -- Sea 1
+		4442272183, -- Sea 2
+		7449423635, -- Sea 3
+	},
+	FallbackSeaPlaceId = 7449423635,
 }
 
 local visited = {}
 local hopping = false
+local hopAttempts = 0
+
+local function isAllowedPlace(pid)
+	pid = tonumber(pid)
+	for _, id in ipairs(BotConfig.AllowedPlaces) do
+		if id == pid then
+			return true
+		end
+	end
+	return false
+end
 
 local function loadVisited()
 	if type(isfile) == "function" and type(readfile) == "function" and isfile(BotConfig.VisitedFile) then
@@ -167,18 +184,31 @@ end
 local function hopServer()
 	if hopping then return end
 	hopping = true
+	hopAttempts += 1
 	armNextRun()
 
-	local placeId = tonumber(game.PlaceId)
+	local currentPlace = tonumber(game.PlaceId)
 	local currentJob = tostring(game.JobId or "")
 	if currentJob ~= "" then
 		visited[currentJob] = os.time()
 		saveVisited()
 	end
 
+	-- إذا كنا في مكان فرعي/حدث غير مسموح أو تكرر فشل النقل، نرجع لـ Sea رئيسي
+	if not isAllowedPlace(currentPlace) or hopAttempts >= 3 then
+		hopAttempts = 0
+		local targetSea = BotConfig.FallbackSeaPlaceId
+		warn("[BOT] Leaving restricted/sub place -> Sea:", targetSea)
+		pcall(function()
+			TeleportService:Teleport(targetSea, player)
+		end)
+		task.delay(10, function() hopping = false end)
+		return
+	end
+
 	local apiUrl = string.format(
 		"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=%d",
-		placeId,
+		currentPlace,
 		BotConfig.MaxServersPerFetch
 	)
 
@@ -190,7 +220,7 @@ local function hopServer()
 			local maxPlayers = tonumber(srv.maxPlayers) or 0
 			if id ~= "" and id ~= currentJob and not visited[id] and playing > 0 and playing < maxPlayers then
 				local ok = pcall(function()
-					TeleportService:TeleportToPlaceInstance(placeId, id, player)
+					TeleportService:TeleportToPlaceInstance(currentPlace, id, player)
 				end)
 				if ok then
 					task.delay(10, function() hopping = false end)
@@ -203,10 +233,23 @@ local function hopServer()
 	visited = {}
 	saveVisited()
 	pcall(function()
-		TeleportService:Teleport(placeId, player)
+		TeleportService:Teleport(currentPlace, player)
 	end)
 	task.delay(10, function() hopping = false end)
 end
+
+TeleportService.TeleportInitFailed:Connect(function(plr, result, errCode)
+	if plr == player then
+		hopping = false
+		warn("[BOT] TP failed:", tostring(result), tostring(errCode))
+		if tostring(errCode) == "773" or string.find(tostring(result), "Restricted", 1, true) then
+			visited[tostring(game.JobId or "")] = os.time()
+			saveVisited()
+			hopAttempts = 3
+		end
+		task.delay(4, hopServer)
+	end
+end)
 
 loadVisited()
 armNextRun()
