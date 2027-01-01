@@ -189,10 +189,16 @@ local function readPendingJoin()
 	return nil
 end
 
+local playerGui = player:WaitForChild("PlayerGui")
+local oldGui = playerGui:FindFirstChild("BloxHubUI")
+if oldGui then
+	pcall(function() oldGui:Destroy() end)
+end
+
 local gui = Instance.new("ScreenGui")
 gui.Name = "BloxHubUI"
 gui.ResetOnSpawn = false
-gui.Parent = player:WaitForChild("PlayerGui")
+gui.Parent = playerGui
 
 local toggleOpenBtn = Instance.new("TextButton")
 toggleOpenBtn.Name = "OpenHubBtn"
@@ -505,15 +511,17 @@ local function collectNearestFruitOnce()
 
 	local target = fruits[1]
 	local targetPos = target.part.Position + Vector3.new(0, 2, 0)
-	local dist = (targetPos - hrp.Position).Magnitude
+	local startPos = hrp.Position
+	local dist = (targetPos - startPos).Magnitude
 
 	isCollecting = true
 	if dist > 8 then
 		local steps = math.clamp(math.ceil(dist / 35), 1, 8)
 		for i = 1, steps do
-			if not autoCollectEnabled or not target.part.Parent then break end
+			if not autoCollectEnabled or not target.part.Parent or not hrp.Parent then break end
 			local alpha = i / steps
-			hrp.CFrame = CFrame.new(hrp.Position:Lerp(targetPos, alpha))
+			local stepPos = Vector3.lerp(startPos, targetPos, alpha)
+			hrp.CFrame = CFrame.new(stepPos)
 			task.wait(0.12)
 		end
 	else
@@ -693,11 +701,4 @@ end
 local function reloadFinder()
 	if isLoading then return end
 	isLoading = true
-	statusLabel.Text = "Loading..."
-
-	local url = string.format("%s?mythical_only=%s", Config.ApiBase, tostring(mythicalOnly))
-	local raw = httpGetSafe(url)
-	if not raw then
-		renderServers({})
-		statusLabel.Text = "Offline"
-		isLoading = false
+	statusLabel.Text = "Loa
