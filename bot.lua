@@ -26,7 +26,7 @@ local BotConfig = {
 		4442272183, -- Sea 2
 		7449423635, -- Sea 3
 	},
-	FallbackSeaPlaceId = 4442272183, -- Sea 2 كخيار أهدأ من Sea 3 وقت الأحداث
+	FallbackSeaPlaceId = 4442272183, -- Sea 2
 }
 
 local visited = {}
@@ -75,6 +75,7 @@ local function httpGetJson(url)
 		local decOk, data = pcall(function() return HttpService:JSONDecode(raw) end)
 		if decOk and type(data) == "table" then return data end
 	end
+
 	local req = getRequestFn()
 	if type(req) == "function" then
 		local rOk, resp = pcall(function() return req({ Url = url, Method = "GET" }) end)
@@ -175,9 +176,13 @@ local function isBlocked773(jobId)
 end
 
 local function hopServer()
-	if hopping then return end
+	if hopping then
+		warn("[BOT] Hop skipped: already hopping")
+		return
+	end
 	local now = os.time()
 	if (now - lastTpAttempt) < BotConfig.TeleportCooldown then
+		warn("[BOT] Hop skipped: cooldown", BotConfig.TeleportCooldown - (now - lastTpAttempt))
 		return
 	end
 
@@ -191,43 +196,53 @@ local function hopServer()
 		saveVisited()
 	end
 
-	if not isAllowedPlace(currentPlace) or consecutive773 >= 2 then
+	local targetPlace = isAllowedPlace(currentPlace) and currentPlace or BotConfig.FallbackSeaPlaceId
+	if consecutive773 >= 2 then
 		consecutive773 = 0
-		local targetSea = (currentPlace == BotConfig.FallbackSeaPlaceId) and 2753915549 or BotConfig.FallbackSeaPlaceId
-		warn("[BOT] Safe Sea fallback ->", targetSea)
-		armNextRun()
-		pcall(function() TeleportService:Teleport(targetSea, player) end)
-		task.delay(15, function() hopping = false end)
-		return
+		targetPlace = (currentPlace == BotConfig.FallbackSeaPlaceId) and 2753915549 or BotConfig.FallbackSeaPlaceId
 	end
 
 	local apiUrl = string.format(
 		"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=%d",
-		currentPlace,
+		targetPlace,
 		BotConfig.MaxServersPerFetch
 	)
 	local data = httpGetJson(apiUrl)
-	if data and type(data.data) == "table" then
-		for _, srv in ipairs(data.data) do
-			local id = tostring(srv.id or "")
-			local playing = tonumber(srv.playing) or 0
-			local maxPlayers = tonumber(srv.maxPlayers) or 0
-			if id ~= "" and id ~= currentJob and not visited[id] and not isBlocked773(id) and playing >= 2 and playing < maxPlayers then
-				armNextRun()
-				local ok = pcall(function()
-					TeleportService:TeleportToPlaceInstance(currentPlace, id, player)
-				end)
-				if ok then
-					task.delay(15, function() hopping = false end)
-					return
-				end
+	if not data or type(data.data) ~= "table" then
+		warn("[BOT] Servers API returned nil/invalid for place", targetPlace)
+		armNextRun()
+		local ok, err = pcall(function()
+			TeleportService:Teleport(targetPlace, player)
+		end)
+		warn("[BOT] Fallback Teleport:", ok, err)
+		task.delay(15, function() hopping = false end)
+		return
+	end
+
+	for _, srv in ipairs(data.data) do
+		local id = tostring(srv.id or "")
+		local playing = tonumber(srv.playing) or 0
+		local maxPlayers = tonumber(srv.maxPlayers) or 0
+		if id ~= "" and id ~= currentJob and not visited[id] and not isBlocked773(id) and playing >= 1 and playing < maxPlayers then
+			armNextRun()
+			local ok, err = pcall(function()
+				TeleportService:TeleportToPlaceInstance(targetPlace, id, player)
+			end)
+			warn("[BOT] Try instance:", id, "ok=", ok, "err=", err)
+			if ok then
+				task.delay(15, function() hopping = false end)
+				return
 			end
 		end
 	end
 
-	queuedOnce = false
-	hopping = false
-	warn("[BOT] No valid server found, waiting cooldown.")
+	warn("[BOT] No candidate JobId -> fallback Sea Teleport", targetPlace)
+	armNextRun()
+	local ok, err = pcall(function()
+		TeleportService:Teleport(targetPlace, player)
+	end)
+	warn("[BOT] Sea Teleport:", ok, err)
+	task.delay(15, function() hopping = false end)
 end
 
 TeleportService.TeleportInitFailed:Connect(function(plr, result, errCode)
