@@ -4,73 +4,225 @@ local TeleportService = game:GetService("TeleportService")
 
 local player = Players.LocalPlayer
 
-local HopConfig = {
-	HopEverySeconds = 75,
-	MinPlayers = 2,
-	MaxPlayers = 10,
-	HubUrl = "https://raw.githubusercontent.com/XXX3MKXXX/blox-hub/main/hub.lua",
+local BotConfig = {
+	BotUrl = "https://raw.githubusercontent.com/XXX3MKXXX/blox-hub/main/bot.lua",
+	ReportUrl = "https://blox-hub.onrender.com/api/reports",
+	ApiKey = "6c930663a6b27bdc3af7d89ae4797586",
+	ScanDelay = 4,
+	HopDelay = 15,
+	MaxServersPerFetch = 100,
+	VisitedFile = "bloxhub_bot_visited.json",
+	SendEmptyServerHeartbeat = true,
 }
 
--- 1. تشغيل hub.lua تلقائياً للفحص والإبلاغ
-pcall(function()
-	loadstring(game:HttpGet(HopConfig.HubUrl))()
-end)
+local visited = {}
+local hopping = false
 
--- 2. منع الفصل بسبب الخمول (Anti-AFK)
-player.Idled:Connect(function()
-	pcall(function()
-		local vu = game:GetService("VirtualUser")
-		vu:CaptureController()
-		vu:ClickButton2(Vector2.new())
-	end)
-end)
+local function loadVisited()
+	if type(isfile) == "function" and type(readfile) == "function" and isfile(BotConfig.VisitedFile) then
+		pcall(function()
+			local data = HttpService:JSONDecode(readfile(BotConfig.VisitedFile))
+			if type(data) == "table" then
+				visited = data
+			end
+		end)
+	end
+end
 
--- 3. تغيير السيرفر تلقائياً
-local visitedJobs = { [tostring(game.JobId)] = true }
+local function saveVisited()
+	if type(writefile) == "function" then
+		pcall(function()
+			writefile(BotConfig.VisitedFile, HttpService:JSONEncode(visited))
+		end)
+	end
+end
 
-local function fetchServers(cursor)
-	local url = string.format(
-		"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s",
-		game.PlaceId,
-		cursor and ("&cursor=" .. cursor) or ""
-	)
+local function getRequestFn()
+	return (syn and syn.request)
+		or (http and http.request)
+		or (fluxus and fluxus.request)
+		or request
+		or http_request
+end
+
+local function httpGetJson(url)
 	local ok, raw = pcall(function()
 		return game:HttpGet(url)
 	end)
-	if not ok or type(raw) ~= "string" then return nil end
-	local dOk, data = pcall(function()
-		return HttpService:JSONDecode(raw)
-	end)
-	return dOk and data or nil
+	if ok and type(raw) == "string" and #raw > 0 then
+		local decOk, data = pcall(function()
+			return HttpService:JSONDecode(raw)
+		end)
+		if decOk and type(data) == "table" then
+			return data
+		end
+	end
+
+	local req = getRequestFn()
+	if type(req) == "function" then
+		local rOk, resp = pcall(function()
+			return req({ Url = url, Method = "GET" })
+		end)
+		if rOk and resp and type(resp.Body) == "string" and #resp.Body > 0 then
+			local decOk, data = pcall(function()
+				return HttpService:JSONDecode(resp.Body)
+			end)
+			if decOk and type(data) == "table" then
+				return data
+			end
+		end
+	end
+	return nil
+end
+
+local function sendReport(fruits)
+	local jobId = tostring(game.JobId or "")
+	if jobId == "" then return false, 0 end
+	if #fruits == 0 and not BotConfig.SendEmptyServerHeartbeat then
+		return false, 0
+	end
+
+	local payload = HttpService:JSONEncode({
+		placeId = tonumber(game.PlaceId),
+		jobId = jobId,
+		fruits = fruits,
+	})
+
+	local headers = {
+		["Content-Type"] = "application/json",
+		["X-Api-Key"] = BotConfig.ApiKey,
+	}
+
+	local req = getRequestFn()
+	if type(req) == "function" then
+		local ok, resp = pcall(function()
+			return req({
+				Url = BotConfig.ReportUrl,
+				Method = "POST",
+				Headers = headers,
+				Body = payload,
+			})
+		end)
+		if ok and resp then
+			local code = tonumber(resp.StatusCode or resp.status_code) or 200
+			return code >= 200 and code < 300, code
+		end
+	end
+	return false, 0
+end
+
+local function isPlayerOwned(obj)
+	local p = obj.Parent
+	while p and p ~= workspace do
+		if p:IsA("Model") and Players:GetPlayerFromCharacter(p) then
+			return true
+		end
+		if p:IsA("Backpack") then
+			return true
+		end
+		p = p.Parent
+	end
+	return false
+end
+
+local function normalizeFruitName(raw)
+	local s = tostring(raw or "")
+	s = s:gsub("%s*[Ff]ruit%s*$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+	return s
+end
+
+local function scanServerFruits()
+	local list, seen = {}, {}
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("Tool") and not isPlayerOwned(obj) then
+			if string.find(string.lower(obj.Name), "fruit", 1, true) then
+				local name = normalizeFruitName(obj.Name)
+				if name ~= "" and not seen[name] then
+					seen[name] = true
+					table.insert(list, name)
+				end
+			end
+		end
+	end
+	table.sort(list)
+	return list
+end
+
+local function armNextRun()
+	local qot = queue_on_teleport
+		or (syn and syn.queue_on_teleport)
+		or (fluxus and fluxus.queue_on_teleport)
+		or (getgenv and getgenv().queue_on_teleport)
+	if type(qot) == "function" then
+		local code = string.format(
+			'if not game:IsLoaded() then game.Loaded:Wait() end task.wait(2) loadstring(game:HttpGet("%s?v=" .. tostring(os.time())))()',
+			BotConfig.BotUrl
+		)
+		pcall(function()
+			qot(code)
+		end)
+	end
 end
 
 local function hopServer()
-	local cursor = nil
-	for _ = 1, 5 do
-		local page = fetchServers(cursor)
-		if not page or type(page.data) ~= "table" then break end
+	if hopping then return end
+	hopping = true
+	armNextRun()
 
-		for _, srv in ipairs(page.data) do
+	local placeId = tonumber(game.PlaceId)
+	local currentJob = tostring(game.JobId or "")
+	if currentJob ~= "" then
+		visited[currentJob] = os.time()
+		saveVisited()
+	end
+
+	local apiUrl = string.format(
+		"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=%d",
+		placeId,
+		BotConfig.MaxServersPerFetch
+	)
+
+	local data = httpGetJson(apiUrl)
+	if data and type(data.data) == "table" then
+		for _, srv in ipairs(data.data) do
 			local id = tostring(srv.id or "")
-			local playing = tonumber(srv.playing or 0)
-			local maxPlayers = tonumber(srv.maxPlayers or 12)
-			if id ~= "" and not visitedJobs[id] and playing >= HopConfig.MinPlayers and playing < math.min(maxPlayers, HopConfig.MaxPlayers) then
-				visitedJobs[id] = true
+			local playing = tonumber(srv.playing) or 0
+			local maxPlayers = tonumber(srv.maxPlayers) or 0
+			if id ~= "" and id ~= currentJob and not visited[id] and playing > 0 and playing < maxPlayers then
 				local ok = pcall(function()
-					TeleportService:TeleportToPlaceInstance(game.PlaceId, id, player)
+					TeleportService:TeleportToPlaceInstance(placeId, id, player)
 				end)
-				if ok then return end
+				if ok then
+					task.delay(10, function() hopping = false end)
+					return
+				end
 			end
 		end
-
-		if not page.nextPageCursor then break end
-		cursor = page.nextPageCursor
 	end
+
+	visited = {}
+	saveVisited()
+	pcall(function()
+		TeleportService:Teleport(placeId, player)
+	end)
+	task.delay(10, function() hopping = false end)
 end
 
+loadVisited()
+armNextRun()
+
 task.spawn(function()
-	while true do
-		task.wait(HopConfig.HopEverySeconds)
-		pcall(hopServer)
+	if not game:IsLoaded() then
+		game.Loaded:Wait()
 	end
+	player:WaitForChild("PlayerGui", 15)
+	print("[BOT] Started in", game.PlaceId, game.JobId)
+	task.wait(BotConfig.ScanDelay)
+
+	local fruits = scanServerFruits()
+	local ok, code = sendReport(fruits)
+	warn("[BOT] Report:", ok, code, "Fruits:", table.concat(fruits, ", "))
+
+	task.wait(BotConfig.HopDelay)
+	hopServer()
 end)
