@@ -3,52 +3,51 @@ local HttpService = game:GetService("HttpService")
 local TeleportService = game:GetService("TeleportService")
 
 local player = Players.LocalPlayer
-local env = (getgenv and getgenv()) or _G
 
-if env._BloxHubBotRunning then
-	warn("[BOT] Already running in this session.")
-	return
-end
-env._BloxHubBotRunning = true
+print("[BOT] Booting script...")
 
 local BotConfig = {
 	BotUrl = "https://raw.githubusercontent.com/XXX3MKXXX/blox-hub/main/bot.lua",
 	ReportUrl = "https://blox-hub.onrender.com/api/reports",
 	ApiKey = "6c930663a6b27bdc3af7d89ae4797586",
 	ScanDelay = 4,
-	HopDelay = 22,
-	TeleportCooldown = 35,
-	MaxServersPerFetch = 100,
-	VisitedFile = "bloxhub_bot_visited.json",
+	HopDelay = 18,
+	WatchdogTimeout = 18,
+	TeleportCooldown = 16,
+	MaxPagesPerHop = 4,
+	VisitedFile = "bloxhub_visited_servers.json",
 	SendEmptyServerHeartbeat = true,
-	AllowedPlaces = {
-		2753915549, -- Sea 1
+	SeaCycle = {
 		4442272183, -- Sea 2
 		7449423635, -- Sea 3
+		2753915549, -- Sea 1
 	},
-	FallbackSeaPlaceId = 4442272183, -- Sea 2
+	AllowedPlaces = {
+		[2753915549] = true,
+		[4442272183] = true,
+		[7449423635] = true,
+	},
 }
 
 local visited = {}
 local blocked773 = {}
 local hopping = false
 local lastTpAttempt = 0
-local consecutive773 = 0
-local queuedOnce = false
-
-local function isAllowedPlace(pid)
-	pid = tonumber(pid)
-	for _, id in ipairs(BotConfig.AllowedPlaces) do
-		if id == pid then return true end
-	end
-	return false
-end
+local lastCandidateJobId = ""
+local consecutiveFail = 0
+local seaIndex = 1
+local cursorToken = ""
+local watchdogToken = 0
 
 local function loadVisited()
-	if type(isfile) == "function" and type(readfile) == "function" and isfile(BotConfig.VisitedFile) then
+	if type(isfile) == "function" and type(readfile) == "function" then
 		pcall(function()
-			local data = HttpService:JSONDecode(readfile(BotConfig.VisitedFile))
-			if type(data) == "table" then visited = data end
+			if isfile(BotConfig.VisitedFile) then
+				local decoded = HttpService:JSONDecode(readfile(BotConfig.VisitedFile))
+				if type(decoded) == "table" then
+					visited = decoded
+				end
+			end
 		end)
 	end
 end
@@ -65,23 +64,41 @@ local function getRequestFn()
 	return (syn and syn.request)
 		or (http and http.request)
 		or (fluxus and fluxus.request)
+		or (getgenv and getgenv().request)
 		or request
 		or http_request
 end
 
 local function httpGetJson(url)
-	local ok, raw = pcall(function() return game:HttpGet(url) end)
+	local ok, raw = pcall(function()
+		return game:HttpGet(url, true)
+	end)
+	if not ok then
+		ok, raw = pcall(function()
+			return game:HttpGet(url)
+		end)
+	end
 	if ok and type(raw) == "string" and #raw > 0 then
-		local decOk, data = pcall(function() return HttpService:JSONDecode(raw) end)
-		if decOk and type(data) == "table" then return data end
+		local decOk, data = pcall(function()
+			return HttpService:JSONDecode(raw)
+		end)
+		if decOk and type(data) == "table" then
+			return data
+		end
 	end
 
 	local req = getRequestFn()
 	if type(req) == "function" then
-		local rOk, resp = pcall(function() return req({ Url = url, Method = "GET" }) end)
+		local rOk, resp = pcall(function()
+			return req({ Url = url, Method = "GET" })
+		end)
 		if rOk and resp and type(resp.Body) == "string" and #resp.Body > 0 then
-			local decOk, data = pcall(function() return HttpService:JSONDecode(resp.Body) end)
-			if decOk and type(data) == "table" then return data end
+			local decOk, data = pcall(function()
+				return HttpService:JSONDecode(resp.Body)
+			end)
+			if decOk and type(data) == "table" then
+				return data
+			end
 		end
 	end
 	return nil
@@ -89,8 +106,12 @@ end
 
 local function sendReport(fruits)
 	local jobId = tostring(game.JobId or "")
-	if jobId == "" then return false, 0 end
-	if #fruits == 0 and not BotConfig.SendEmptyServerHeartbeat then return false, 0 end
+	if jobId == "" then
+		return false, 0
+	end
+	if #fruits == 0 and not BotConfig.SendEmptyServerHeartbeat then
+		return false, 0
+	end
 
 	local payload = HttpService:JSONEncode({
 		placeId = tonumber(game.PlaceId),
@@ -101,10 +122,16 @@ local function sendReport(fruits)
 		["Content-Type"] = "application/json",
 		["X-Api-Key"] = BotConfig.ApiKey,
 	}
+
 	local req = getRequestFn()
 	if type(req) == "function" then
 		local ok, resp = pcall(function()
-			return req({ Url = BotConfig.ReportUrl, Method = "POST", Headers = headers, Body = payload })
+			return req({
+				Url = BotConfig.ReportUrl,
+				Method = "POST",
+				Headers = headers,
+				Body = payload,
+			})
 		end)
 		if ok and resp then
 			local code = tonumber(resp.StatusCode or resp.status_code) or 200
@@ -117,16 +144,22 @@ end
 local function isPlayerOwned(obj)
 	local p = obj.Parent
 	while p and p ~= workspace do
-		if p:IsA("Model") and Players:GetPlayerFromCharacter(p) then return true end
-		if p:IsA("Backpack") then return true end
+		if p:IsA("Model") and Players:GetPlayerFromCharacter(p) then
+			return true
+		end
+		if p:IsA("Backpack") then
+			return true
+		end
 		p = p.Parent
 	end
 	return false
 end
 
 local function normalizeFruitName(raw)
-	local s = tostring(raw or ""):gsub("%s*[Ff]ruit%s*$", ""):gsub("^%s+", ""):gsub("%s+$", "")
-	return s
+	return tostring(raw or "")
+		:gsub("%s*[Ff]ruit%s*$", "")
+		:gsub("^%s+", "")
+		:gsub("%s+$", "")
 end
 
 local function scanServerFruits()
@@ -147,27 +180,31 @@ local function scanServerFruits()
 end
 
 local function armNextRun()
-	if queuedOnce then return end
 	local qot = queue_on_teleport
 		or (syn and syn.queue_on_teleport)
 		or (fluxus and fluxus.queue_on_teleport)
 		or (getgenv and getgenv().queue_on_teleport)
 	if type(qot) == "function" then
-		queuedOnce = true
 		local code = string.format([[
-			local g = (getgenv and getgenv()) or _G
-			g._BloxHubBotRunning = false
 			if not game:IsLoaded() then game.Loaded:Wait() end
 			task.wait(3)
-			loadstring(game:HttpGet("%s?v=" .. tostring(os.time())))()
+			local ok, src = pcall(function() return game:HttpGet("%s?v=" .. tostring(os.time()), true) end)
+			if ok and type(src) == "string" and #src > 0 then
+				local fn, err = loadstring(src)
+				if fn then fn() else warn("[BOT] Re-load syntax err:", err) end
+			end
 		]], BotConfig.BotUrl)
-		pcall(function() qot(code) end)
+		pcall(function()
+			qot(code)
+		end)
 	end
 end
 
 local function isBlocked773(jobId)
 	local exp = blocked773[jobId]
-	if not exp then return false end
+	if not exp then
+		return false
+	end
 	if os.time() > exp then
 		blocked773[jobId] = nil
 		return false
@@ -175,96 +212,158 @@ local function isBlocked773(jobId)
 	return true
 end
 
-local function hopServer()
+local function nextSeaInCycle(excludePlaceId)
+	for _ = 1, #BotConfig.SeaCycle do
+		local id = BotConfig.SeaCycle[seaIndex]
+		seaIndex += 1
+		if seaIndex > #BotConfig.SeaCycle then
+			seaIndex = 1
+		end
+		if id ~= excludePlaceId then
+			return id
+		end
+	end
+	return BotConfig.SeaCycle[1]
+end
+
+local function startWatchdog(startJobId, targetSea)
+	watchdogToken += 1
+	local token = watchdogToken
+	task.delay(BotConfig.WatchdogTimeout, function()
+		if token ~= watchdogToken then
+			return
+		end
+		if tostring(game.JobId or "") == startJobId then
+			hopping = false
+			consecutiveFail += 1
+			if lastCandidateJobId ~= "" then
+				blocked773[lastCandidateJobId] = os.time() + 3600
+				visited[lastCandidateJobId] = true
+				saveVisited()
+				lastCandidateJobId = ""
+			end
+			warn("[BOT] Watchdog: JobId unchanged -> Sea TP", targetSea)
+			armNextRun()
+			local ok, err = pcall(function()
+				TeleportService:Teleport(targetSea, player)
+			end)
+			warn("[BOT] Watchdog Sea TP result:", ok, err)
+		end
+	end)
+end
+
+local function hopServer(forceSeaJump)
 	if hopping then
-		warn("[BOT] Hop skipped: already hopping")
 		return
 	end
 	local now = os.time()
-	if (now - lastTpAttempt) < BotConfig.TeleportCooldown then
-		warn("[BOT] Hop skipped: cooldown", BotConfig.TeleportCooldown - (now - lastTpAttempt))
+	if not forceSeaJump and (now - lastTpAttempt) < BotConfig.TeleportCooldown then
 		return
 	end
 
 	hopping = true
 	lastTpAttempt = now
 
-	local currentPlace = tonumber(game.PlaceId)
+	local currentPlace = tonumber(game.PlaceId) or 0
 	local currentJob = tostring(game.JobId or "")
 	if currentJob ~= "" then
-		visited[currentJob] = now
+		visited[currentJob] = true
 		saveVisited()
 	end
 
-	local targetPlace = isAllowedPlace(currentPlace) and currentPlace or BotConfig.FallbackSeaPlaceId
-	if consecutive773 >= 2 then
-		consecutive773 = 0
-		targetPlace = (currentPlace == BotConfig.FallbackSeaPlaceId) and 2753915549 or BotConfig.FallbackSeaPlaceId
-	end
+	local inAllowed = BotConfig.AllowedPlaces[currentPlace] == true
+	local targetSea = nextSeaInCycle(currentPlace)
 
-	local apiUrl = string.format(
-		"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=%d",
-		targetPlace,
-		BotConfig.MaxServersPerFetch
-	)
-	local data = httpGetJson(apiUrl)
-	if not data or type(data.data) ~= "table" then
-		warn("[BOT] Servers API returned nil/invalid for place", targetPlace)
+	if forceSeaJump or not inAllowed or consecutiveFail >= 2 then
+		consecutiveFail = 0
+		cursorToken = ""
 		armNextRun()
 		local ok, err = pcall(function()
-			TeleportService:Teleport(targetPlace, player)
+			TeleportService:Teleport(targetSea, player)
 		end)
-		warn("[BOT] Fallback Teleport:", ok, err)
-		task.delay(15, function() hopping = false end)
+		warn("[BOT] Sea TP ->", targetSea, "ok=", ok, "err=", err)
+		startWatchdog(currentJob, nextSeaInCycle(targetSea))
+		task.delay(12, function()
+			hopping = false
+		end)
 		return
 	end
 
-	for _, srv in ipairs(data.data) do
-		local id = tostring(srv.id or "")
-		local playing = tonumber(srv.playing) or 0
-		local maxPlayers = tonumber(srv.maxPlayers) or 0
-		if id ~= "" and id ~= currentJob and not visited[id] and not isBlocked773(id) and playing >= 1 and playing < maxPlayers then
-			armNextRun()
-			local ok, err = pcall(function()
-				TeleportService:TeleportToPlaceInstance(targetPlace, id, player)
-			end)
-			warn("[BOT] Try instance:", id, "ok=", ok, "err=", err)
-			if ok then
-				task.delay(15, function() hopping = false end)
-				return
+	for _ = 1, BotConfig.MaxPagesPerHop do
+		local url = string.format(
+			"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Desc&limit=100%s",
+			currentPlace,
+			cursorToken ~= "" and ("&cursor=" .. HttpService:UrlEncode(cursorToken)) or ""
+		)
+		local data = httpGetJson(url)
+		if not data or type(data.data) ~= "table" then
+			break
+		end
+
+		cursorToken = tostring(data.nextPageCursor or "")
+
+		for _, srv in ipairs(data.data) do
+			local id = tostring(srv.id or "")
+			local playing = tonumber(srv.playing) or 0
+			local maxPlayers = tonumber(srv.maxPlayers) or 0
+			if id ~= "" and id ~= currentJob and not visited[id] and not isBlocked773(id) and playing >= 2 and playing < maxPlayers then
+				lastCandidateJobId = id
+				armNextRun()
+				local ok, err = pcall(function()
+					TeleportService:TeleportToPlaceInstance(currentPlace, id, player)
+				end)
+				warn("[BOT] Hop instance:", id, "ok=", ok, "err=", err)
+				if ok then
+					startWatchdog(currentJob, targetSea)
+					task.delay(12, function()
+						hopping = false
+					end)
+					return
+				end
 			end
+		end
+
+		if cursorToken == "" then
+			break
 		end
 	end
 
-	warn("[BOT] No candidate JobId -> fallback Sea Teleport", targetPlace)
-	armNextRun()
-	local ok, err = pcall(function()
-		TeleportService:Teleport(targetPlace, player)
-	end)
-	warn("[BOT] Sea Teleport:", ok, err)
-	task.delay(15, function() hopping = false end)
+	visited = {}
+	saveVisited()
+	cursorToken = ""
+	hopping = false
+	hopServer(true)
 end
 
 TeleportService.TeleportInitFailed:Connect(function(plr, result, errCode)
-	if plr ~= player then return end
-	hopping = false
-	queuedOnce = false
-	local codeStr = tostring(errCode or "")
-	local jobId = tostring(game.JobId or "")
-	warn("[BOT] TP failed:", tostring(result), codeStr)
-	if codeStr == "773" or string.find(tostring(result), "Restricted", 1, true) then
-		consecutive773 += 1
-		if jobId ~= "" then
-			blocked773[jobId] = os.time() + 1800
-		end
+	if plr ~= player then
+		return
 	end
+	watchdogToken += 1
+	hopping = false
+	consecutiveFail += 1
+	local codeStr = tostring(errCode or "")
+	if lastCandidateJobId ~= "" then
+		blocked773[lastCandidateJobId] = os.time() + 3600
+		visited[lastCandidateJobId] = true
+		saveVisited()
+		lastCandidateJobId = ""
+	end
+	warn("[BOT] TP failed:", tostring(result), codeStr, "fails=", consecutiveFail)
+	task.delay(3, function()
+		hopServer(consecutiveFail >= 2)
+	end)
 end)
 
 loadVisited()
 
 task.spawn(function()
-	if not game:IsLoaded() then game.Loaded:Wait() end
-	player:WaitForChild("PlayerGui", 15)
+	if not game:IsLoaded() then
+		game.Loaded:Wait()
+	end
+	if player then
+		player:WaitForChild("PlayerGui", 15)
+	end
 	print("[BOT] Started in", game.PlaceId, game.JobId)
 	task.wait(BotConfig.ScanDelay)
 
@@ -274,6 +373,6 @@ task.spawn(function()
 
 	while true do
 		task.wait(BotConfig.HopDelay)
-		hopServer()
+		hopServer(false)
 	end
 end)
